@@ -39,3 +39,6 @@ examples/*/.arvo/
 # OS / editor
 .DS_Store
 *.log
+
+# Local LLM benchmark run outputs
+bench/llm/results/

@@ -387,7 +387,7 @@ fn auth_section() : Text
   dec = Policy.all_of([
     Policy.require_authenticated(viewer),
     Policy.require_entitlement(sub, "pro"),
-    Policy.require_quota(used_tokens, 5000, requested_tokens)
+    Policy.require_quota("tokens", 5000, used_tokens, requested_tokens)
   ])
   if Policy.to_http_response(dec) is Some(res403)
     return Ok(res403)
@@ -450,8 +450,11 @@ fn ai_section() : Text
 
   ## 3. Grounded Threads & Speculative World Approvals (`Threads`, `Rag`, `Approvals`)
 
-  - **RAG (`Arvo.Modb.Rag`):** `Rag.retrieve_hybrid_governed(rf, kb_path, policy, cfg, query, ...)` filters chunks by
-    `Modb.Policy` sensitivity scopes; map hits via `Threads.citations_from_rag_hits(hits)`.
+  - **RAG (`Arvo.Modb.Rag`):** Index offline inside `Modb.with_exclusive_lock` via
+    `Rag.tx_index_document(tx, cfg, doc_id, scope, title, uri, text, emb, Json.Null)`
+    (or `Rag.index_document(files, db, net, ai_cfg, cfg, ...)` outside locks); query via
+    `Rag.retrieve_hybrid_governed(rf, kb_path, policy, cfg, query, query_vec_opt, Vec.default_hybrid_options(10), None, is_admin)`
+    and map hits via `Threads.citations_from_rag_hits(hits)`.
   - **Thread SSE (`Arvo.Threads` + `Arvo.Modb.Threads`):** Keep `Arvo.Threads` (`resume_events_after`,
     `format_citations_sse`) in a dedicated sibling module (e.g. `thread-stream.mo`) so `Threads` never collides
     with `Arvo.Modb.Threads`. Pair on the frontend with `useArvoChat` (`Last-Event-ID`, `reconnect()`) and `<CitationList />`.
@@ -465,9 +468,9 @@ fn billing_section() : Text
   # Stripe Billing, Quotas, Metrics & Zero-Downtime Deploy (`--section billing`)
 
   - **Webhooks & Entitlements (`Arvo.Billing`, `Arvo.Sqlite.BillingStore` / `Arvo.Modb.BillingStore`):**
-    1. Parse signature header and verify constant-time HMAC (`Billing.verify_stripe_signature(secret, now, header, raw_body)`).
+    1. Verify constant-time HMAC: `Billing.verify_stripe_signature(secret, sig_header, raw_body, clock.now, 300)`.
     2. Parse payload (`Billing.parse_stripe_event(raw_body)`) and apply idempotently inside `BillingStore`.
-    3. Gate paid/AI routes using `Policy.require_entitlement(sub, "pro")` and `Policy.require_quota(used, limit, units)`.
+    3. Gate paid/AI routes using `Policy.require_entitlement(sub, "pro")` and `Policy.require_quota("tokens", limit, used, units)`.
   - **Observability (`Arvo.Metrics`, `Arvo.Health`):**
     Expose `/metrics` (`Metrics.prometheus_response(reg)`), `/metrics/otlp` (`Metrics.otlp_json_response(reg)`),
     `/healthz` (`Health.liveness_response(clock)`), and `/readyz` (`Health.readiness_response(clock, checks)`).

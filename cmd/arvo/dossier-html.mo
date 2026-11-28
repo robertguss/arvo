@@ -628,6 +628,172 @@ fn render_eval_ledger(entries: List(Eval.EvalHistoryEntry)) : Text
     .join("")}</tbody></table></div>"
 end
 
+fn readiness_pill(state: Text) : Text
+  if state == "READY"
+    "badge-pass"
+  else if state == "NEEDS ATTENTION"
+    "badge-fail"
+  else
+    "badge-warn"
+  end
+end
+
+fn render_readiness_tile(title: Text, state: Text, note: Text) : Text
+  cls = readiness_pill(state)
+  "<div class=\"readiness-item\"><div style=\"display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px\"><strong>#{html_escape(
+    title
+  )}</strong><span class=\"pill #{cls}\">#{html_escape(
+    state
+  )}</span></div><p class=\"meta\" style=\"margin:0\">#{html_escape(note)}</p></div>"
+end
+
+fn core_security_tile(events: List(Dossier.VerifyEvent)) : (Text, Text)
+  chk = find_event(events, "mo_check")
+  tst = find_event(events, "mo_test")
+  sec = find_event(events, "security_matrix")
+  var failed? = false
+  for ev_opt in [chk, tst, sec]
+    if ev_opt is Some(ev) and ev.status == "fail"
+      failed? = true
+    end
+  end
+  if failed?
+    ("NEEDS ATTENTION", "Compiler, test, or route security audit reported a failure.")
+  else if chk is Some(c) and c.status == "pass" and tst is Some(t) and t.status == "pass"
+    p_cnt = t.passed or 0
+    sec_note = if sec is Some(s) and s.status == "pass": " + SecurityMatrix" else: ""
+    ("READY", "Type-check passed cleanly and #{p_cnt} test(s) passed#{sec_note}.")
+  else
+    ("NOT RUN", "Run `arvo verify` to verify app logic and security gates.")
+  end
+end
+
+fn contracts_tile(events: List(Dossier.VerifyEvent)) : (Text, Text)
+  case find_event(events, "contracts")
+    None: ("NOT RUN", "Frontend/backend contract sync has not been checked yet.")
+    Some(ev):
+      if ev.status == "pass"
+        pgs = ev.pages_checked or 0
+        ("READY", "UI props and API routes match cleanly (#{pgs} page schema(s) verified).")
+      else if ev.status == "fail"
+        ("NEEDS ATTENTION", "Typed UI/API contract drift or TypeScript error detected.")
+      else
+        ("NOT RUN", "Contract check did not complete.")
+      end
+  end
+end
+
+fn visual_qa_tile(e2e: E2eView, build_sha: Text) : (Text, Text)
+  fresh? = e2e.present? and not e2e.build_sha.empty? and e2e.build_sha == build_sha
+  if not e2e.present?
+    ("NOT RUN", "Run `arvo verify --tier feature` for desktop/mobile visual & SEO QA.")
+  else if not fresh?
+    ("NEEDS ATTENTION", "Latest browser E2E evidence is stale for this build SHA.")
+  else if e2e.axe_count > 0 or e2e.console_errors > 0 or e2e.page_errors > 0 or
+    e2e.http_5xx > 0 or
+    e2e.visual_diff_pixels > 0
+    ("NEEDS ATTENTION", "Browser QA caught accessibility, asset, console, 5xx, or visual diffs.")
+  else
+    ("READY", "#{e2e.scenarios_passed.size} user flow(s) passed with 0 errors across #{e2e
+      .viewports.size} viewport(s).")
+  end
+end
+
+fn ai_eval_tile(
+  events: List(Dossier.VerifyEvent),
+  eval_history: List(Eval.EvalHistoryEntry)
+) : (Text, Text)
+  if not eval_history.empty?
+    trend = Eval.compute_trend(eval_history)
+    last_entry = eval_history.last
+    latest_failed = case last_entry
+      Some(e): e.failed
+      None: 0
+    end
+    pct = round_pct(trend.latest_pass_rate)
+    if latest_failed > 0 or trend.regressed?
+      ("NEEDS ATTENTION", "AI eval pass rate #{pct}% (cost #{trend.latest_micro_usd} uUSD, #{trend
+        .latest_max_latency_ms} ms).")
+    else
+      ("READY", "AI evals #{pct}% passing; cost #{trend.latest_micro_usd} uUSD, max #{trend
+        .latest_max_latency_ms} ms.")
+    end
+  else
+    case find_event(events, "ai_evals")
+      None: ("NOT RUN", "Run `arvo eval` to verify AI quality, latency, and spend limits.")
+      Some(ev):
+        if ev.status == "pass"
+          ("READY", ev.detail or "Deterministic AI eval suite passed.")
+        else if ev.status == "fail"
+          ("NEEDS ATTENTION", ev.detail or "AI eval budget or quality assertion failed.")
+        else
+          ("NOT RUN", "AI eval suite skipped for this run.")
+        end
+    end
+  end
+end
+
+fn tamper_guard_tile(events: List(Dossier.VerifyEvent)) : (Text, Text)
+  fv = find_event(events, "feature_validate")
+  tc = find_event(events, "tamper_check")
+  mods = collect_modified_contracts(events)
+  fv_fail? = case fv
+    Some(ev): ev.status == "fail"
+    None: false
+  end
+  tc_fail? = case tc
+    Some(ev): ev.status == "fail"
+    None: false
+  end
+  if fv_fail? or tc_fail? or not mods.empty?
+    ("NEEDS ATTENTION", "Feature spec or protected contract mismatch requires human review.")
+  else if fv is Some(_) or tc is Some(_)
+    ("READY", "Protected test specs and feature maps are intact.")
+  else
+    ("NOT RUN", "Run `arvo verify` to check specs and tamper baselines.")
+  end
+end
+
+fn render_launch_readiness_card(
+  events: List(Dossier.VerifyEvent),
+  e2e: E2eView,
+  build_sha: Text,
+  eval_history: List(Eval.EvalHistoryEntry)
+) : Text
+  c1 = core_security_tile(events)
+  c2 = contracts_tile(events)
+  c3 = visual_qa_tile(e2e, build_sha)
+  c4 = ai_eval_tile(events, eval_history)
+  c5 = tamper_guard_tile(events)
+  states = [c1.0, c2.0, c3.0, c4.0, c5.0]
+  any_fail? = states.any?(fn(s) s == "NEEDS ATTENTION" end)
+  all_ready? = states.all?(fn(s) s == "READY" end)
+  headline_cls = if any_fail?
+    "badge-fail"
+  else if all_ready?
+    "badge-pass"
+  else
+    "badge-warn"
+  end
+  headline_txt = if any_fail?
+    "Action required before launch — resolve flagged checks below."
+  else if all_ready?
+    "Ready to launch — all 5 verified assurance gates are green."
+  else
+    "Partial verification — run `arvo verify --tier full` for complete launch coverage."
+  end
+  tiles = [
+    render_readiness_tile("Core Logic & Security", c1.0, c1.1),
+    render_readiness_tile("UI & Data Contracts", c2.0, c2.1),
+    render_readiness_tile("Mobile, Desktop & Visual QA", c3.0, c3.1),
+    render_readiness_tile("AI Quality & Spend Cap", c4.0, c4.1),
+    render_readiness_tile("Spec & Tamper Guard", c5.0, c5.1)
+  ].join("")
+  "<section id=\"launch-readiness\" class=\"card\">\n  <div style=\"display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px\"><h2 style=\"margin:0\">Launch Readiness Card</h2><span class=\"pill #{headline_cls}\">#{html_escape(
+    headline_txt
+  )}</span></div>\n  <div class=\"readiness-grid\">#{tiles}</div>\n</section>"
+end
+
 fn render_scorecard_section(
   events: List(Dossier.VerifyEvent),
   eval_history: List(Eval.EvalHistoryEntry)
@@ -781,6 +947,8 @@ fn render_index_html_with_history(
   .shot-card figcaption{font-size:0.8rem;color:#94a3b8;margin-top:6px}
   .mermaid{background:#0f172a;padding:12px;border-radius:8px;overflow:auto;font-size:0.82rem;color:#bae6fd}
   .attention-box{margin-top:14px;padding:12px;background:#0f172a;border-left:4px solid #38bdf8;border-radius:6px}
+  .readiness-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(195px,1fr));gap:10px;margin-top:12px}
+  .readiness-item{background:#0f172a;border:1px solid #1e293b;border-radius:8px;padding:12px}
   code{font-family:ui-monospace,monospace;font-size:0.85em}
   """
   """
@@ -804,6 +972,7 @@ fn render_index_html_with_history(
     <span class="pill #{v_cls}">#{html_escape(verdict)}</span>
   </header>
   #{render_tamper_banner(events)}
+  #{render_launch_readiness_card(events, e2e, build_sha, eval_history)}
   #{render_visual_strip(e2e, build_sha)}
   #{render_statecharts_section(sc)}
   #{render_scorecard_section(events, eval_history)}
@@ -1517,4 +1686,35 @@ test "DossierHtml renders 6-section static HTML, embeds base64 PNGs, and keeps P
   assert hist_html.contains?("AI Eval Trend &amp; Cost Ledger")
   assert hist_html.contains?("<svg") and hist_html.contains?("<polyline")
   assert hist_html.contains?("REGRESSED") and hist_html.contains?("+25 uUSD")
+  assert hist_html.contains?("Launch Readiness Card")
+  assert hist_html.contains?("Core Logic &amp; Security")
+  assert hist_html.contains?("AI Quality &amp; Spend Cap")
+  assert hist_html.contains?("NEEDS ATTENTION") and hist_html.contains?("NOT RUN")
+
+  # All-green Launch Readiness Card when all 5 pillars pass cleanly
+  var ev_chk = Dossier.new_event("t", "full", "mo_check", "pass", 5)
+  var ev_tst = Dossier.new_event("t", "full", "mo_test", "pass", 10)
+  ev_tst.passed = Some(4)
+  var ev_ctr = Dossier.new_event("t", "full", "contracts", "pass", 4)
+  ev_ctr.pages_checked = Some(2)
+  var ev_fv = Dossier.new_event("t", "full", "feature_validate", "pass", 2)
+  mb_ready = "{\"engine\":\"mobrowse\",\"run_id\":\"mb_ready\",\"build_sha\":\"sha_dossier_123456\",\"passed\":true,\"viewports\":[\"desktop\",\"mobile\"],\"scenarios_passed\":[\"home\"],\"screenshots\":[]}"
+  f_ready = Files.in_memory({
+    ".arvo/evidence/mb_ready/e2e-report.json": mb_ready,
+    ".arvo/dossier/eval-history.jsonl": "#{Eval.entry_to_jsonl_line(h1)}\n"
+  })
+  assert generate_dossier(
+    ".",
+    "full",
+    cfg,
+    f_ready,
+    Some([ev_chk, ev_tst, ev_ctr, ev_fv]),
+    Some(21),
+    git_cmd,
+    Env.of({})
+  ) is
+    Ok(_)
+  assert f_ready.read_text(".arvo/dossier/index.html") is Ok(ready_html)
+  assert ready_html.contains?("Ready to launch") and ready_html.contains?("READY") and
+    not ready_html.contains?("NEEDS ATTENTION")
 end

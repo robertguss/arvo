@@ -133,6 +133,9 @@ pathlib.Path(sys.argv[1]).write_text(m.group(1) + "\n")
 "$MO" check "$GUIDE_TMP/guide-demo.mo"
 "$MO" test "$GUIDE_TMP/guide-demo.mo"
 
+echo "==> Checking portable Mac/ZDR LLM benchmark harness (mock-golden smoke)"
+python3 "$ROOT/bench/llm/run_bench.py" --provider mock-golden --tasks 1,2,3 --arvo-root "$ROOT" --out-dir "$GUIDE_TMP/bench-smoke" >/dev/null
+
 echo "==> Running all 18 --strength intent suites (must score 1.0 with 0 survived)"
 check_strength_suite() {
   local sdir="$1"

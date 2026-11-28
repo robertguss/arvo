@@ -211,7 +211,7 @@ Run pure-Mo commands directly via `mo run cmd/arvo/main.mo ...`, or invoke the h
 - `arvo statechart [check|render]` — explore/replay `Arvo.Sqlite.Jobs`, `Arvo.Sqlite.Sessions` / `Arvo.Session`, and `Auth` / `Totp` statecharts and verify sync commits
 - `arvo replay <capture|gen|pull>` — capture/pull sanitized failure bundles over SSH and generate standalone regression tests
 - `arvo bench --baseline-cmd A --candidate-cmd B` — alternating A/B benchmark runner
-- `arvo dossier [--app DIR] [--open]` & `arvo log ...` — render static HTML Verification Dossier & `<150`-word PR summary
+- `arvo dossier [--app DIR] [--open]` & `arvo log ...` — render static HTML Verification Dossier (with the 5-tile Founder Launch Readiness Card) & `<150`-word PR summary
 
 ---
 
@@ -228,7 +228,7 @@ MODB_PATH=/path/to/modb MOBROWSE_PATH=/path/to/mobrowse ./scripts/test.sh
 npm --prefix packages/arvo-react run typecheck && npm --prefix packages/arvo-react run build && npm --prefix packages/arvo-react test
 ```
 
-`./scripts/test.sh` enforces zero `Sqlite`/`Modb`/`Mobrowse` leakage inside `lib/arvo/*.mo`, checks & tests all core/SQLite/testing/fixture/CLI/starter modules, compiles & tests the canonical `GuideDemo` extracted from `arvo guide`, validates `.feature.md` specs and `arvo contracts --check`, runs statechart sync & replay checks, passes all 18 `--strength` suites at `kill_rate == 1`, tests `packages/arvo-modb/` + `examples/arvo-modb-starter/main.mo` + `examples/arvo-ai-starter/main.mo` + `arvo eval` (`--arvo-eval-report`), and tests `packages/arvo-mobrowse/` + `arvo new --mobrowse --ai` end-to-end apps.
+`./scripts/test.sh` enforces zero `Sqlite`/`Modb`/`Mobrowse` leakage inside `lib/arvo/*.mo`, checks & tests all core/SQLite/testing/fixture/CLI/starter modules, compiles & tests the canonical `GuideDemo` extracted from `arvo guide` alongside the `bench/llm` `mock-golden` smoke check, validates `.feature.md` specs and `arvo contracts --check`, runs statechart sync & replay checks, passes all 18 `--strength` suites at `kill_rate == 1`, tests `packages/arvo-modb/` + `examples/arvo-modb-starter/main.mo` + `examples/arvo-ai-starter/main.mo` + `arvo eval` (`--arvo-eval-report`), and tests `packages/arvo-mobrowse/` + `arvo new --mobrowse --ai` end-to-end apps.
 
 ---
 
@@ -243,6 +243,7 @@ npm --prefix packages/arvo-react run typecheck && npm --prefix packages/arvo-rea
 - [AI-First Starter App Guide](examples/arvo-ai-starter/README.md)
 - [Single-Binary Docs Site Example](examples/arvo-docs/README.md)
 - [IDE & Agent MCP Setup Guide](docs/mcp-setup.md)
+- [Local & US-ZDR LLM Benchmark Harness](bench/llm/README.md)
 
 ## License
 
