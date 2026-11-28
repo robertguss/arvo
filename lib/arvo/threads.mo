@@ -68,6 +68,53 @@ fn new_thread(
   )
 end
 
+fn sample_thread_msgs() : List(ThreadMessage)
+  t0 = "2026-11-28T12:00:00Z"
+  [
+    ThreadMessage(
+      id: "m1",
+      thread_id: "thr_s",
+      seq: 1,
+      role: "user",
+      content: "Alpha",
+      citations: [],
+      tool_calls_json: "",
+      usage: Ai.zero_usage(),
+      created_at: t0
+    ),
+    ThreadMessage(
+      id: "m2",
+      thread_id: "thr_s",
+      seq: 2,
+      role: "assistant",
+      content: "Beta",
+      citations: [],
+      tool_calls_json: "",
+      usage: Ai.zero_usage(),
+      created_at: t0
+    ),
+    ThreadMessage(
+      id: "m3",
+      thread_id: "thr_s",
+      seq: 3,
+      role: "user",
+      content: "Very long newest prompt exceeding budget",
+      citations: [],
+      tool_calls_json: "",
+      usage: Ai.zero_usage(),
+      created_at: t0
+    )
+  ]
+end
+
+fn sample_sse_events() : List(Sse.SseEvent)
+  [
+    Sse.json_event(Some("e1"), "ai.token", Json.Object({})),
+    Sse.json_event(Some("e2"), "ai.token", Json.Object({})),
+    Sse.json_event(Some("e3"), "ai.done", Json.String("[DONE]"))
+  ]
+end
+
 ## Selects the chronological tail of `messages` fitting within `max_messages` and `max_chars`
 ## (always keeping the newest message when `max_messages >= 1`, even if that single message exceeds `max_chars`).
 fn build_context_window(
@@ -75,6 +122,12 @@ fn build_context_window(
   max_messages: Int,
   max_chars: Int
 ) : List(ThreadMessage)
+  examples
+    build_context_window(sample_thread_msgs(), 5, 10).map(fn(m) m.seq end) == [3]
+    build_context_window(sample_thread_msgs(), 2, 1000).map(fn(m) m.seq end) == [2, 3]
+    build_context_window(sample_thread_msgs(), 0, 1000) == []
+  end
+
   promise "window size never exceeds max_messages and stays chronological"
     result.size <= (if max_messages < 0: 0 else: max_messages)
   end
@@ -137,6 +190,12 @@ end
 
 ## Returns only SSE frames strictly after the frame matching `last_event_id` (or all frames if unmatched/`None`).
 fn resume_events_after(events: List(Sse.SseEvent), last_event_id: Option(Text)) : List(Sse.SseEvent)
+  examples
+    resume_events_after(sample_sse_events(), Some("e1")).map(fn(e) e.id or "" end) == ["e2", "e3"]
+    resume_events_after(sample_sse_events(), Some("missing")).size == 3
+    resume_events_after(sample_sse_events(), None).size == 3
+  end
+
   target = case last_event_id
     Some(id) if not id.trim.empty?: id.trim
     Some(_) | None: return events
