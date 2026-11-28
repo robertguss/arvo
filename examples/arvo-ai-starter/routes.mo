@@ -131,14 +131,23 @@ fn render_ssr_inertia(
   props: HomeProps,
   seo: Seo.SeoMeta
 ) : Api.Response
-  cfg = Inertia.InertiaConfig(
+  head = Seo.render_head_tags(seo)
+  fallback_cfg = Inertia.InertiaConfig(
     app_title: seo.title,
     version: "0.3.0",
     vite_dev_url: None,
     entry_js: "/assets/main.js",
     entry_css: ["/assets/main.css"],
-    head_extra: Seo.render_head_tags(seo)
+    head_extra: head
   )
+  cfg = case rf.read_bytes("public/manifest.json")
+    Ok(manifest_bytes):
+      case Inertia.config_from_manifest(seo.title, manifest_bytes, "src/main.tsx", head)
+        Ok(c): c
+        Error(_): fallback_cfg
+      end
+    Error(_): fallback_cfg
+  end
   ssr_body = Inertia.load_prerendered_body(rf, "public/prerender", route_path) or ""
   shared = SharedProps(app_name: "arvo-ai-starter", version: "0.3.0")
   p_fields = case props.to_json

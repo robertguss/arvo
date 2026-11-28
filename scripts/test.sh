@@ -164,8 +164,11 @@ run_modb_suite() {
     app_parent="$(cd "$arvo_root/.." && pwd)"
     app_base="$(basename "$arvo_root")"
     cd "$app_parent"
+    "$MO" run "$arvo_root/cmd/arvo/main.mo" feature --app "$app_base/examples/arvo-ai-starter" --validate
+    "$MO" run "$arvo_root/cmd/arvo/main.mo" contracts --app "$app_base/examples/arvo-ai-starter" --check
     "$MO" run "$arvo_root/cmd/arvo/main.mo" eval --app "$app_base/examples/arvo-ai-starter" --json >/dev/null
   )
+  sh -n "$arvo_root/examples/arvo-ai-starter/scripts/mobrowse-e2e.sh"
 }
 
 run_mobrowse_suite() {

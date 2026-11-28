@@ -19,6 +19,13 @@ node_modules/
 packages/arvo-react/dist/
 examples/arvo-starter/public/assets/
 examples/arvo-starter/public/manifest.json
+examples/arvo-ai-starter/public/assets/
+examples/arvo-ai-starter/public/manifest.json
+examples/arvo-ai-starter/public/prerender/
+examples/arvo-ai-starter/frontend/dist-ssr/
+examples/arvo-docs/public/assets/
+examples/arvo-docs/public/manifest.json
+examples/arvo-docs/public/prerender/
 
 # Arvo generated test/verification artifacts (keep .arvo/skills/ tracked)
 .arvo/runs/
