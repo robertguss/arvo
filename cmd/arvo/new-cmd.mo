@@ -2249,7 +2249,9 @@ fn render_agents_md(n: NewArgs) : Text
 
   ## First Commands for Coding Agents
 
-  - `arvo mcp` — start the stdio JSON-RPC 2.0 MCP server (`arvo.status`, `arvo.contracts`, `arvo.verify`, `arvo.gen`, `arvo.doctor`, `arvo.eval`).
+  - `mo guide` — read the embedded Mo language guide (syntax, capabilities, and `mo fix` loop).
+  - `arvo guide` / `arvo guide --section <web|auth|data|ai|billing|testing|errors>` — read embedded Arvo recipes and fix compiler errors (`arvo guide --error E0091`).
+  - `arvo mcp` — start the stdio JSON-RPC 2.0 MCP server (`arvo.guide`, `arvo.explain_error`, `arvo.status`, `arvo.contracts`, `arvo.verify`, `arvo.gen`, `arvo.doctor`, `arvo.eval`).
   - `arvo verify --tier fast --json` — run `mo check`, `mo test`, contract checks, and tamper guards.
   - `arvo verify --tier full --json` — run MoBrowse/Playwright E2E, Vitest, statecharts, `--strength` mutants, and `arvo eval`.
   - `arvo contracts` — regenerate `frontend/src/arvo.gen.ts` from `Routes.contracts()`. Do NOT edit `arvo.gen.ts` by hand.
@@ -2566,7 +2568,9 @@ test "NewCmd validates app names, scaffolds MoDB/SQLite presets with exact arvo.
 
   files = Files.in_memory({})
   assert run_new(n_modb, files, Console.fake()) == 0
-  assert files.exists?("acme-bills/AGENTS.md")
+  assert files.read_text("acme-bills/AGENTS.md") is Ok(ag_txt) and
+    ag_txt.contains?("mo guide") and
+    ag_txt.contains?("arvo guide")
   assert files.exists?("acme-bills/mo.toml")
   assert files.exists?("acme-bills/arvo.toml")
   assert files.exists?("acme-bills/routes.mo")

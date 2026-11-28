@@ -108,6 +108,31 @@ pathlib.Path("'"$REPLAY_REL"'/noreq.json").write_text(json.dumps(b))
   "$MO" test "$REPLAY_REL/noreq/replay-regression.mo"
 )
 
+echo "==> Checking arvo guide CLI, error explainer, and canonical GuideDemo compile/test"
+"$MO" run "$ROOT/cmd/arvo/main.mo" guide --list --json | jq -e '.sections | length >= 7' > /dev/null
+"$MO" run "$ROOT/cmd/arvo/main.mo" guide --error E0091 | grep -q 'E0091'
+"$MO" run "$ROOT/cmd/arvo/main.mo" guide --reference > /dev/null
+GUIDE_REL="$(cd "$ROOT" && mktemp -d ".arvo/tmp/arvo-guide-smoke.XXXXXX")"
+GUIDE_TMP="$ROOT/$GUIDE_REL"
+CLEANUP_DIRS+=("$GUIDE_TMP")
+cat > "$GUIDE_TMP/mo.toml" <<'EOF'
+[package]
+name = "arvo-guide-smoke"
+version = "0.1.0"
+
+[dependencies]
+arvo = { path = "../../.." }
+EOF
+"$MO" run "$ROOT/cmd/arvo/main.mo" guide | python3 -c '
+import sys, re, pathlib
+txt = sys.stdin.read()
+m = re.search(r"```mo\n(.*?)\n```", txt, re.S)
+assert m, "missing fenced mo block in arvo guide"
+pathlib.Path(sys.argv[1]).write_text(m.group(1) + "\n")
+' "$GUIDE_TMP/guide-demo.mo"
+"$MO" check "$GUIDE_TMP/guide-demo.mo"
+"$MO" test "$GUIDE_TMP/guide-demo.mo"
+
 echo "==> Running all 18 --strength intent suites (must score 1.0 with 0 survived)"
 check_strength_suite() {
   local sdir="$1"

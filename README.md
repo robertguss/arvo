@@ -192,7 +192,8 @@ Run pure-Mo commands directly via `mo run cmd/arvo/main.mo ...`, or invoke the h
 ### App & `exe.dev` Deployment Commands
 - `arvo new <app-name> [--db modb|sqlite] [--auth full|allowlist|none] [--orgs] [--mcp] [--mobrowse] [--ai]` — scaffold a new Arvo + React app (plus optional `AGENTS.md`, `AGENTS`/AI helpers, and MoBrowse E2E + SEO suite `test-mobrowse-e2e.mo`)
 - `arvo dev [--app DIR] [--port 8080] [--vite-port 5173] [--no-vite]` — run Vite HMR + `mo serve --watch`
-- `arvo mcp [--app DIR]` — start the stdio JSON-RPC 2.0 MCP server (`arvo_doctor`, `arvo_contracts`, `arvo_gen`, `arvo_eval`, resources) for IDEs & coding agents
+- `arvo guide [--section NAME | --reference | --list | --error CODE] [--json]` — print the embedded Arvo agent guide, focused topic recipes, full module reference, or deterministic fixes for Mo/Arvo compiler errors
+- `arvo mcp [--app DIR]` — start the stdio JSON-RPC 2.0 MCP server (`arvo.guide`, `arvo.explain_error`, `arvo.status`, `arvo.contracts`, `arvo.verify`, `arvo.gen`, `arvo.doctor`, `arvo.eval`, `arvo://guide` resources) for IDEs & coding agents
 - `arvo gen <resource|auth|page|job|mcp-tool|ai-agent|approval-action> <Name> [fields...]` — generate explicit Mo handlers, AI agents, World approval actions, and React pages
 - `arvo doctor [--app DIR] [--prod] [--json]` — audit `arvo.toml`, secrets, hardening, and `mo check`
 - `arvo build [--app DIR] [--out DIR] [--skip-frontend] [--prerender] [--dry-run]` — build frontend assets, optionally prerender `[seo].prerender_routes` via Vite SSR at build time, and bundle a self-contained `.arvo/dist/` release with zero Node required in production
@@ -227,7 +228,7 @@ MODB_PATH=/path/to/modb MOBROWSE_PATH=/path/to/mobrowse ./scripts/test.sh
 npm --prefix packages/arvo-react run typecheck && npm --prefix packages/arvo-react run build && npm --prefix packages/arvo-react test
 ```
 
-`./scripts/test.sh` enforces zero `Sqlite`/`Modb`/`Mobrowse` leakage inside `lib/arvo/*.mo`, checks & tests all core/SQLite/testing/fixture/CLI/starter modules, validates `.feature.md` specs and `arvo contracts --check`, runs statechart sync & replay checks, passes all 18 `--strength` suites at `kill_rate == 1`, tests `packages/arvo-modb/` + `examples/arvo-modb-starter/main.mo` + `examples/arvo-ai-starter/main.mo` + `arvo eval` (`--arvo-eval-report`), and tests `packages/arvo-mobrowse/` + `arvo new --mobrowse --ai` end-to-end apps.
+`./scripts/test.sh` enforces zero `Sqlite`/`Modb`/`Mobrowse` leakage inside `lib/arvo/*.mo`, checks & tests all core/SQLite/testing/fixture/CLI/starter modules, compiles & tests the canonical `GuideDemo` extracted from `arvo guide`, validates `.feature.md` specs and `arvo contracts --check`, runs statechart sync & replay checks, passes all 18 `--strength` suites at `kill_rate == 1`, tests `packages/arvo-modb/` + `examples/arvo-modb-starter/main.mo` + `examples/arvo-ai-starter/main.mo` + `arvo eval` (`--arvo-eval-report`), and tests `packages/arvo-mobrowse/` + `arvo new --mobrowse --ai` end-to-end apps.
 
 ---
 

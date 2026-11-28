@@ -1,6 +1,6 @@
 ## `arvo mcp` stdio JSON-RPC 2.0 development server exposing tools (`arvo.status`,
-## `arvo.contracts`, `arvo.verify`, `arvo.gen`, `arvo.doctor`, `arvo.eval`) and
-## live project resources (`config`, `agents`, `contracts`, `dossier`) for coding agents.
+## `arvo.contracts`, `arvo.verify`, `arvo.gen`, `arvo.doctor`, `arvo.eval`,
+## `arvo.guide`, `arvo.explain_error`) and live guide/project resources for coding agents.
 module McpCmd
 expose McpArgs(..),
 mcp_usage,
@@ -20,6 +20,7 @@ use Config
 use DoctorCmd
 use EvalCmd
 use GenCmd
+use GuideCmd
 use Json
 
 ## Parsed CLI flags for `arvo mcp`.
@@ -36,14 +37,18 @@ fn mcp_usage() : Text
     Arvo development tools and project resources to coding agents.
 
     Tools:
-      arvo.status     Read arvo.toml, latest verification status, and eval report state
-      arvo.contracts  Extract PageContracts and sync/check TypeScript definitions
-      arvo.verify     Run `arvo verify` (tier: fast|feature|full) and return JSON output
-      arvo.gen        Generate vertical slices (resource|auth|page|job|mcp-tool|ai-agent|approval-action)
-      arvo.doctor     Run project readiness and security hygiene checks
-      arvo.eval       Run deterministic Arvo.Testing.Eval AI eval suites
+      arvo.status         Read arvo.toml, latest verification status, and eval report state
+      arvo.contracts      Extract PageContracts and sync/check TypeScript definitions
+      arvo.verify         Run `arvo verify` (tier: fast|feature|full) and return JSON output
+      arvo.gen            Generate vertical slices (resource|auth|page|job|mcp-tool|ai-agent|approval-action)
+      arvo.doctor         Run project readiness and security hygiene checks
+      arvo.eval           Run deterministic Arvo.Testing.Eval AI eval suites
+      arvo.guide          Read the embedded Arvo agent guide, topic slice, or full reference
+      arvo.explain_error  Explain Mo/Arvo compiler & verification errors with exact fixes
 
     Resources:
+      arvo://guide
+      arvo://guide/reference
       arvo://project/config
       arvo://project/agents
       arvo://project/contracts
@@ -70,7 +75,7 @@ fn server_info() : Mcp.ServerInfo
     version: "0.5.1",
     protocol_version: Mcp.default_protocol_version,
     instructions: Some(
-      "Use arvo.status, arvo.contracts, arvo.verify, arvo.gen, arvo.doctor, and arvo.eval instead of guessing routes or editing generated files manually."
+      "Read arvo://guide (or call arvo.guide), use arvo.status, arvo.contracts, arvo.verify, arvo.gen, arvo.doctor, and arvo.eval instead of guessing routes or editing generated files manually, and call arvo.explain_error on compiler diagnostics."
     )
   )
 end
@@ -146,6 +151,28 @@ fn tool_defs() : List(Mcp.ToolDef)
         []
       ),
       read_only?: true
+    ),
+    Mcp.ToolDef(
+      name: "arvo.guide",
+      description: "Read the embedded Arvo agent guide, focused topic section (`web|auth|data|ai|billing|testing|errors`), section list, or full reference.",
+      input_schema: obj_schema(
+        {
+          "section": Json.Object({"type": Json.String("string")}),
+          "reference": Json.Object({"type": Json.String("boolean")}),
+          "list": Json.Object({"type": Json.String("boolean")})
+        },
+        []
+      ),
+      read_only?: true
+    ),
+    Mcp.ToolDef(
+      name: "arvo.explain_error",
+      description: "Explain a Mo or Arvo compiler/CLI/contract error code or pasted diagnostic with exact fixes.",
+      input_schema: obj_schema(
+        {"error": Json.Object({"type": Json.String("string")})},
+        ["error"]
+      ),
+      read_only?: true
     )
   ]
 end
@@ -153,6 +180,18 @@ end
 ## MCP resource catalog exposed by `arvo mcp`.
 fn resource_defs() : List(Mcp.ResourceDef)
   [
+    Mcp.ResourceDef(
+      uri: "arvo://guide",
+      name: "Arvo Agent Guide",
+      description: "Compact embedded Arvo agent guide (companion to `mo guide`)",
+      mime_type: "text/markdown"
+    ),
+    Mcp.ResourceDef(
+      uri: "arvo://guide/reference",
+      name: "Arvo Full Reference Guide",
+      description: "Complete Arvo agent playbook, all topic sections, and module catalog",
+      mime_type: "text/markdown"
+    ),
     Mcp.ResourceDef(
       uri: "arvo://project/config",
       name: "arvo.toml",
@@ -438,9 +477,70 @@ fn call_verify(app_dir: Text, args: Json, cmd: Command) : (Bool, Text, Json)
   end
 end
 
+fn call_guide(args: Json) : (Bool, Text, Json)
+  if bool_at_opt(args, "list")
+    secs = GuideCmd.list_sections()
+    arr = secs.map(fn(s)
+      Json.Object({
+        "name": Json.String(s.name),
+        "title": Json.String(s.title),
+        "summary": Json.String(s.summary),
+        "lines": Json.int(s.lines),
+        "bytes": Json.int(s.bytes)
+      })
+    end)
+    return (
+      true,
+      "Listed #{secs.size} arvo guide sections",
+      Json.Object({"sections": Json.Array(arr)})
+    )
+  end
+  if bool_at_opt(args, "reference")
+    txt = GuideCmd.render_reference()
+    return (
+      true,
+      "Arvo full reference guide (#{txt.lines.size} lines)",
+      Json.Object({"section": Json.String("reference"), "content": Json.String(txt)})
+    )
+  end
+  sec = (args.text_at("section") or "overview").trim.ascii_lowercase
+  case GuideCmd.render_section(sec)
+    Ok(txt):
+      (
+        true,
+        txt,
+        Json.Object({
+          "section": Json.String(sec),
+          "lines": Json.int(txt.lines.size),
+          "bytes": Json.int(txt.byte_count),
+          "content": Json.String(txt)
+        })
+      )
+    Error(e): (false, e, Json.Object({}))
+  end
+end
+
+fn call_explain_error(args: Json) : (Bool, Text, Json)
+  err_txt = (args.text_at("error") or "").trim
+  if err_txt.empty?
+    return (false, "arvo.explain_error requires non-empty `error` text", Json.Object({}))
+  end
+  (matched?, codes, explanation) = GuideCmd.explain_error(err_txt)
+  payload = Json.Object({
+    "matched": Json.Boolean(matched?),
+    "codes": Json.Array(codes.map(fn(c) Json.String(c) end)),
+    "explanation": Json.String(explanation)
+  })
+  (true, explanation, payload)
+end
+
 fn read_mcp_resource(uri: Text, files: Files) : (Text, Text)
   rf = files.read_only
-  if uri == "arvo://project/config"
+  if uri == "arvo://guide"
+    ("text/markdown", GuideCmd.render_overview())
+  else if uri == "arvo://guide/reference"
+    ("text/markdown", GuideCmd.render_reference())
+  else if uri == "arvo://project/config"
     body = case rf.read_text("arvo.toml")
       Ok(s): s
       Error(_): "# arvo.toml not found in working app"
@@ -508,6 +608,10 @@ fn handle_stdio_line(
         call_doctor(app_dir, tool_args, files, cmd, env)
       else if tool_name == "arvo.eval"
         call_eval(app_dir, tool_args, files, cmd)
+      else if tool_name == "arvo.guide"
+        call_guide(tool_args)
+      else if tool_name == "arvo.explain_error"
+        call_explain_error(tool_args)
       else
         (false, "unknown tool '#{tool_name}'", Json.Object({}))
       end
@@ -593,22 +697,34 @@ test "arvo mcp handles JSON-RPC initialize, tools/list, resources/read, arvo.sta
     "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"arvo.status\",\"arguments\":{}}}",
     "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"arvo.gen\",\"arguments\":{\"kind\":\"page\",\"name\":\"Settings\"}}}",
     "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"arvo.eval\",\"arguments\":{\"suite\":\"tests/evals/demo.mo\"}}}",
-    "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"arvo://project/agents\"}}"
+    "{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"resources/read\",\"params\":{\"uri\":\"arvo://project/agents\"}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\",\"params\":{\"name\":\"arvo.guide\",\"arguments\":{\"section\":\"ai\"}}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":8,\"method\":\"tools/call\",\"params\":{\"name\":\"arvo.explain_error\",\"arguments\":{\"error\":\"error E0091: closure captures Files\"}}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"resources/read\",\"params\":{\"uri\":\"arvo://guide\"}}"
   ]
   con = Console.fake_input(stdin_lines)
   assert run_mcp_cmd(".", McpArgs(help?: false), files, cmd, Clock.fixed(t0), env, con) == 0
-  assert con.printed.size == 6
+  assert con.printed.size == 9
   r_init = con.printed.get(0) or ""
   r_list = con.printed.get(1) or ""
   r_status = con.printed.get(2) or ""
   r_gen = con.printed.get(3) or ""
   r_eval = con.printed.get(4) or ""
   r_res = con.printed.get(5) or ""
+  r_guide = con.printed.get(6) or ""
+  r_err = con.printed.get(7) or ""
+  r_guide_res = con.printed.get(8) or ""
 
   assert r_init.contains?("\"arvo-dev-mcp\"")
-  assert r_list.contains?("arvo.verify") and r_list.contains?("arvo.contracts") and r_list.contains?("arvo.doctor")
+  assert r_list.contains?("arvo.verify") and r_list.contains?("arvo.contracts") and
+    r_list.contains?("arvo.doctor") and
+    r_list.contains?("arvo.guide") and
+    r_list.contains?("arvo.explain_error")
   assert r_status.contains?("\"has_agents_md\":true")
   assert r_gen.contains?("\"isError\":false") and files.exists?("lib/settings-page.mo")
   assert r_eval.contains?("\"passed\":1")
   assert r_res.contains?("Run arvo verify")
+  assert r_guide.contains?("\"section\":\"ai\"") and r_guide.contains?("AgentRuns.step_once")
+  assert r_err.contains?("E0091") and r_err.contains?("Modb.with_*_lock")
+  assert r_guide_res.contains?("GuideDemo")
 end

@@ -18,6 +18,7 @@ use DossierHtml
 use EvalCmd
 use FrontendCheck
 use GenCmd
+use GuideCmd
 use Json
 use McpCmd
 use NewCmd
@@ -44,6 +45,7 @@ enum CliCmd
   RunNewCmd(args: NewCmd.NewArgs)
   RunDevCmd(args: DevCmd.DevArgs)
   RunGenCmd(args: GenCmd.GenArgs)
+  RunGuideCmd(args: GuideCmd.GuideArgs)
   RunDoctorCmd(args: DoctorCmd.DoctorArgs)
   RunBuildCmd(args: DeployCmd.BuildArgs)
   RunDeployCmd(args: DeployCmd.DeployArgs)
@@ -110,6 +112,7 @@ fn usage(topic: Option(Text)) : Text
     Some("new"): NewCmd.new_usage()
     Some("dev"): DevCmd.dev_usage()
     Some("gen"): GenCmd.gen_usage()
+    Some("guide"): GuideCmd.guide_usage()
     Some("doctor"): DoctorCmd.doctor_usage()
     Some("build"): DeployCmd.build_usage()
     Some("deploy"): DeployCmd.deploy_usage()
@@ -153,6 +156,7 @@ fn usage(topic: Option(Text)) : Text
         new <app-name> [--db modb|sqlite] [--auth full|allowlist|none] [--ai] [--mobrowse]  Scaffold a full-stack Arvo app
         dev [--app DIR] [--port 8080] [--vite-port 5173] [--no-vite]     Run Vite HMR + mo serve --watch
         gen <resource|auth|page|job|mcp-tool|ai-agent|approval-action> <Name> [fields...]  Generate explicit Mo + React code
+        guide [--section NAME | --reference | --list | --error CODE] [--json]  Print embedded Arvo agent guide & error fixes
         doctor [--app DIR] [--prod] [--json]                             Run readiness, secret hygiene & hardening checks
         build [--app DIR] [--out DIR] [--skip-frontend] [--prerender] [--dry-run]  Build frontend & bundle standalone vendor/ release
         deploy [init|HOST] [--app DIR] [--bootstrap-env] [--blue-green] [--rollback]  Deploy self-contained bundle to exe.dev VM
@@ -373,6 +377,10 @@ fn parse_args(args: List(Text)) : Result(CliCmd, Text)
   else if sub == "gen"
     GenCmd.parse_gen_args(rest).map(fn(ga)
       if ga.help?: HelpCmd(topic: Some("gen")) else: RunGenCmd(args: ga)
+    end)
+  else if sub == "guide"
+    GuideCmd.parse_guide_args(rest).map(fn(ga)
+      if ga.help?: HelpCmd(topic: Some("guide")) else: RunGuideCmd(args: ga)
     end)
   else if sub == "doctor"
     DoctorCmd.parse_doctor_args(rest).map(fn(da)
@@ -1566,6 +1574,7 @@ fn run_cli(
     RunNewCmd(args: na): NewCmd.run_new(NewCmd.resolve_env_paths(na, env), app_files, console)
     RunDevCmd(args: da): DevCmd.run_dev(app_dir, da, app_files, cmd, env, console)
     RunGenCmd(args: ga): GenCmd.run_gen(ga, app_files, console)
+    RunGuideCmd(args: ga): GuideCmd.run_guide_cmd(ga, console)
     RunDoctorCmd(args: da): DoctorCmd.run_doctor(app_dir, da, app_files, cmd, env, console)
     RunBuildCmd(args: ba): DeployCmd.run_build(app_dir, ba, app_files, console)
     RunDeployCmd(args: da): DeployCmd.run_deploy(app_dir, da, app_files, console)
@@ -1683,6 +1692,13 @@ test "parse_args handles all commands, help flags, and rejects unknown options c
   assert parse_args(["mcp", "--bad"]) is Error(_)
   assert usage(Some("mcp")).contains?("arvo.status")
   assert usage(None).contains?("mcp [--app DIR]")
+  assert parse_args(["guide"]) is Ok(RunGuideCmd(args: _))
+  assert parse_args(["guide", "--help"]) == Ok(HelpCmd(topic: Some("guide")))
+  assert parse_args(["guide", "--section", "ai", "--json"]) is Ok(RunGuideCmd(args: _))
+  assert parse_args(["guide", "--error", "E0091"]) is Ok(RunGuideCmd(args: _))
+  assert parse_args(["guide", "--bad"]) is Error(_)
+  assert usage(Some("guide")).contains?("--section")
+  assert usage(None).contains?("guide [--section")
 
   assert parse_args(["bogus"]) is Error(_)
   assert parse_args(["verify", "--tier", "bogus"]) is Error(_)
