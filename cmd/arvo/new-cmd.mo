@@ -339,6 +339,11 @@ fn render_arvo_toml(n: NewArgs) : Text
     "[\"GET /\"]"
   end
   eval_line = if n.ai?: "eval_suite = \"tests/evals\"\n" else: ""
+  seo_section = if n.ai?
+    "\n[seo]\nprerender_routes = [\"/\"]\nprerender_out = \"public/prerender\"\n"
+  else
+    ""
+  end
   """
   [app]
   entry = "main.mo"
@@ -371,7 +376,7 @@ fn render_arvo_toml(n: NewArgs) : Text
     "snapshots/**/*",
     "strength/**/*",
     "arvo.toml",
-  ]
+  ]#{seo_section}
   """
 end
 
@@ -2249,23 +2254,30 @@ fn render_agents_md(n: NewArgs) : Text
   - `arvo verify --tier full --json` — run MoBrowse/Playwright E2E, Vitest, statecharts, `--strength` mutants, and `arvo eval`.
   - `arvo contracts` — regenerate `frontend/src/arvo.gen.ts` from `Routes.contracts()`. Do NOT edit `arvo.gen.ts` by hand.
   - `arvo gen <resource|auth|page|job|mcp-tool|ai-agent|approval-action> <Name> [fields...]` — scaffold vertical slices.
-  - `arvo eval` — run deterministic `Arvo.Testing.Eval` suites under `tests/evals/`.
+  - `arvo eval` — run deterministic `Arvo.Testing.Eval` suites under `tests/evals/` (supporting `--arvo-eval-report` -> `.arvo/dossier/eval-history.jsonl`).
 
   ## Architecture & Invariants
 
   1. **Zero closure capture (`E0091`)**: never capture `Files`, `Network`, `Clock`, `SecureRandom`, or `Sqlite.Database` inside `fn(...)` closures or `Modb.with_*_lock` callbacks. Pass capabilities as explicit parameters or prepare data before entering locks.
   2. **SSR / SEO + Zero Node in Prod**: return `Arvo.Seo` metadata and `Inertia` responses from Mo handlers; static frontend assets live in `public/assets/` with build-time prerendering via `arvo build --prerender`.
-  3. **Tamper-protected specs (`arvo.toml`)**: keep `specs/features/**/*.feature.md`, `strength/**/*`, and `arvo.toml` in sync with code. Never weaken specs to make checks pass.
-  4. **Verification Dossier**: record major decisions with `arvo log` and render `.arvo/dossier/index.html` with `arvo dossier`.
+  3. **Durable Agent Runs & Grounded Threads**: model step transitions with `Arvo.AgentRun` + `Arvo.Modb.AgentRuns` (`step_once`) and conversation citations/resume with `Arvo.Threads` + `Arvo.Modb.Threads`.
+  4. **Tamper-protected specs (`arvo.toml`)**: keep `specs/features/**/*.feature.md`, `strength/**/*`, and `arvo.toml` in sync with code. Never weaken specs to make checks pass.
+  5. **Verification Dossier**: record major decisions with `arvo log` and render `.arvo/dossier/index.html` with `arvo dossier`.
   """
 end
 
 fn render_ai_assistant_mo(n: NewArgs) : Text
   """
-  ## Bounded AI assistant module using `Arvo.Ai` and `Arvo.Action.with_approval_required`.
+  ## Bounded AI assistant module using `Arvo.Ai`, `Arvo.AgentRun`, and `Arvo.Action.with_approval_required`.
   module AiAssistant
-  expose AssistantReply(..), ProposalInput(..), validate_proposal, proposal_action, ask_assistant
+  expose AssistantReply(..),
+  ProposalInput(..),
+  validate_proposal,
+  proposal_action,
+  create_assistant_run,
+  ask_assistant
   use Arvo.Action
+  use Arvo.AgentRun
   use Arvo.Ai
   use Arvo.Changeset
   use Json
@@ -2293,6 +2305,16 @@ fn render_ai_assistant_mo(n: NewArgs) : Text
       .with_live_topics(["approvals"])
   end
 
+  fn create_assistant_run(
+    run_id: Text,
+    thread_id: Text,
+    actor_id: Text,
+    goal: Text,
+    now_iso: Text
+  ) : AgentRun.AgentRunRecord
+    AgentRun.new_run(run_id, thread_id, actor_id, goal, [Ai.user_msg(goal)], 4, Some(25000), now_iso)
+  end
+
   fn ask_assistant(api_key: Text, prompt: Text, net: Network) : Result((AssistantReply, Ai.Usage), Ai.AiError)
     cfg = Ai.default_config(Ai.OpenAi(api_key: api_key, base_url: None), "gpt-4o-mini")
       .with_max_tokens(1024)
@@ -2313,7 +2335,7 @@ fn render_ai_assistant_eval_mo(n: NewArgs) : Text
   module Evals.Assistant
   use Arvo.Testing.Eval
 
-  test "assistant eval enforces structured reply, latency ceiling, and cost budget"
+  fn build_report() : Eval.EvalReport
     c1 = Eval.EvalCase(
       id: "assistant-1",
       name: "concise status summary",
@@ -2331,7 +2353,21 @@ fn render_ai_assistant_eval_mo(n: NewArgs) : Text
       micro_usd: 120
     )
     res = Eval.evaluate_case(c1, obs)
-    assert res.passed?
+    Eval.summarize_suite("#{n.app_name}-assistant", "dev", [res])
+  end
+
+  fn main(args: Args, console: Console) : Int
+    if args.list.contains?("--arvo-eval-report")
+      console.print(Eval.report_to_json(build_report()).to_text)
+      0
+    else
+      0
+    end
+  end
+
+  test "assistant eval enforces structured reply, latency ceiling, and cost budget"
+    rep = build_report()
+    assert rep.passed == 1 and rep.failed == 0
   end
   """
 end
@@ -2351,6 +2387,28 @@ fn render_ai_assistant_feature_md(n: NewArgs) : Text
       Given I open the Assistant workspace
       Then proposals require explicit human approval before landing
   ```
+  """
+end
+
+fn render_ai_ssr_tsx(n: NewArgs) : Text
+  """
+  import { type ReactElement } from "react";
+  import { renderToString } from "react-dom/server";
+
+  function StaticShell(): ReactElement {
+    return (
+      <main className="mx-auto max-w-3xl space-y-3 p-6 text-slate-900">
+        <h1 className="text-2xl font-bold">#{n.app_name}</h1>
+        <p className="text-sm text-slate-600">AI-first single-binary Arvo application.</p>
+      </main>
+    );
+  }
+
+  export function render(_route: string): string {
+    return renderToString(<StaticShell />);
+  }
+
+  export default render;
   """
 end
 
@@ -2424,6 +2482,7 @@ fn plan_app_files(nargs: NewArgs) : List((Text, Text))
     list = list.append(("tests/evals/assistant-eval.mo", render_ai_assistant_eval_mo(nargs)))
     list = list.append(("specs/features/ai-assistant.feature.md", render_ai_assistant_feature_md(nargs)))
     list = list.append(("frontend/src/pages/Assistant.tsx", render_ai_assistant_tsx(nargs)))
+    list = list.append(("frontend/src/ssr.tsx", render_ai_ssr_tsx(nargs)))
   end
   if nargs.mobrowse?
     list = list.append(("test-mobrowse-e2e.mo", render_mobrowse_e2e_mo(nargs)))
@@ -2530,8 +2589,16 @@ test "NewCmd validates app names, scaffolds MoDB/SQLite presets with exact arvo.
   assert files.exists?("ai-app/tests/evals/assistant-eval.mo")
   assert files.exists?("ai-app/specs/features/ai-assistant.feature.md")
   assert files.exists?("ai-app/frontend/src/pages/Assistant.tsx")
+  assert files.exists?("ai-app/frontend/src/ssr.tsx")
+  assert files.read_text("ai-app/lib/ai-assistant.mo") is Ok(ai_mod) and
+    ai_mod.contains?("create_assistant_run") and
+    ai_mod.contains?("Arvo.AgentRun")
+  assert files.read_text("ai-app/tests/evals/assistant-eval.mo") is Ok(ai_eval) and
+    ai_eval.contains?("--arvo-eval-report")
   assert files.read_text("ai-app/arvo.toml") is Ok(ai_toml) and
-    ai_toml.contains?("eval_suite = \"tests/evals\"")
+    ai_toml.contains?("eval_suite = \"tests/evals\"") and
+    ai_toml.contains?("[seo]") and
+    ai_toml.contains?("prerender_out = \"public/prerender\"")
 
   assert files.read_text("acme-bills/mo.toml") is Ok(mt) and
     mt.contains?("arvo-modb") and

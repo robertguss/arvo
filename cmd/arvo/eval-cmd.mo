@@ -186,6 +186,62 @@ fn resolve_exec_path(app_dir: Text, rel_path: Text) : Text
   end
 end
 
+fn collect_eval_report_for(
+  app_dir: Text,
+  rel_path: Text,
+  rf: ReadFiles,
+  cmd: Command
+) : Option(Eval.EvalReport)
+  src = case rf.read_text(rel_path)
+    Ok(t): t
+    Error(_): return None
+  end
+  return None if not src.contains?("--arvo-eval-report")
+  exec_path = resolve_exec_path(app_dir, rel_path)
+  out = case cmd.run("mo", ["run", exec_path, "--arvo-eval-report"], 60.seconds)
+    Ok(o) if o.ok?: o
+    Ok(_) | Error(_): return None
+  end
+  case Eval.parse_report(out.stdout.trim)
+    Ok(rep): Some(rep)
+    Error(_): None
+  end
+end
+
+fn merge_eval_reports(reports: List(Eval.EvalReport), suite_path: Text) : Eval.EvalReport
+  first = reports.first or Eval.summarize_suite(suite_path, "", [])
+  var total_usd = 0
+  var max_lat = 0
+  var total_n = 0
+  var passed_n = 0
+  var failed_n = 0
+  var cases = []
+  for r in reports
+    total_usd += r.total_micro_usd
+    total_n += r.total
+    passed_n += r.passed
+    failed_n += r.failed
+    if r.max_latency_ms > max_lat
+      max_lat = r.max_latency_ms
+    end
+    cases = cases.concat(r.cases)
+  end
+  var merged = Eval.summarize_suite(
+    if first.suite.empty?: suite_path else: first.suite,
+    first.build_sha,
+    cases
+  )
+  if cases.empty?
+    merged.total = total_n
+    merged.passed = passed_n
+    merged.failed = failed_n
+    merged.pass_rate = if total_n <= 0: 0.0 else: passed_n.to_float / total_n.to_float
+  end
+  merged.total_micro_usd = total_usd
+  merged.max_latency_ms = max_lat
+  merged
+end
+
 ## Runs `arvo eval` across discovered `.mo` eval files and prints text or JSON results.
 fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command) : EvalSummary
   rf = files.read_only
@@ -206,6 +262,7 @@ fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command) : E
   end
 
   var outcomes = []
+  var reports = []
   var total_passed = 0
   var total_failed = 0
   var total_errors = 0
@@ -233,6 +290,10 @@ fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command) : E
         ok_one? = out.ok? and fails == 0 and s.errors == 0 and s.passed > 0
         if not ok_one?
           all_ok? = false
+        else
+          if collect_eval_report_for(app_dir, p, rf, cmd) is Some(rep)
+            reports = reports.append(rep)
+          end
         end
         total_passed += s.passed
         total_failed += fails
@@ -248,6 +309,11 @@ fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command) : E
           )
         )
     end
+  end
+
+  if not reports.empty?
+    merged = merge_eval_reports(reports, suite_path)
+    _wr = Eval.write_report(files, ".arvo/evidence/eval-report.json", merged)
   end
 
   (rep_present?, rep_json) = load_eval_report(rf)
@@ -415,4 +481,34 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     Error(_): stop "expected eval-history.jsonl"
   end
   assert Eval.parse_history_jsonl(hist_txt).size == 2
+
+  # Capturing --arvo-eval-report writes .arvo/evidence/eval-report.json and feeds cost/latency into ledger
+  f_rep = Files.in_memory({
+    "tests/evals/cost-eval.mo": "## --arvo-eval-report\nmodule CostEval\ntest \"cost\"\n  assert true\nend\n"
+  })
+  rep_out_json = "{\"suite\":\"cost-suite\",\"build_sha\":\"sha_r1\",\"total\":2,\"passed\":2,\"failed\":0,\"pass_rate\":1.0,\"total_micro_usd\":180,\"max_latency_ms\":420,\"cases\":[]}"
+  cmd_rep = Command.fake(
+    Command.replies([
+      (Command.spec("mo", ["test", "--json", "tests/evals/cost-eval.mo"]), Command.ok_output(pass_ndjson)),
+      (
+        Command.spec("mo", ["run", "tests/evals/cost-eval.mo", "--arvo-eval-report"]),
+        Command.ok_output(rep_out_json)
+      )
+    ])
+  )
+  assert run_eval_cmd(
+    ".",
+    EvalArgs(suite: None, json?: true, help?: false),
+    f_rep,
+    cmd_rep,
+    Clock.fixed(t0),
+    Console.fake()
+  ) ==
+    0
+  assert f_rep.exists?(".arvo/evidence/eval-report.json")
+  assert f_rep.read_text(".arvo/dossier/eval-history.jsonl") is Ok(rep_hist_txt)
+  rep_hist = Eval.parse_history_jsonl(rep_hist_txt)
+  assert rep_hist.size == 1
+  assert (rep_hist.first.map(fn(h) h.total_micro_usd end) or 0) == 180
+  assert (rep_hist.first.map(fn(h) h.max_latency_ms end) or 0) == 420
 end
