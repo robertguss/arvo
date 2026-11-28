@@ -1382,6 +1382,9 @@ fn run_verify_cmd(
     events = events.append(
       FrontendCheck.run_browser_e2e_phase(app_dir, tier, cfg, files.read_only, cmd, clock, env)
     )
+    events = events.append(
+      FrontendCheck.run_eval_phase(app_dir, tier, cfg, files, cmd, clock)
+    )
   end
 
   if tier == "full"

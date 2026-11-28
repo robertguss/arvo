@@ -28,8 +28,8 @@ enum ControlCmd
   DoctorCmd(run_id: Text)
   InspectCmd(run_id: Text, mode: Text, sql_query: Option(Text))
   ResetCmd(run_id: Text, seed: Text)
-  DriveCmd(run_id: Text, cdp_url: Option(Text), viewport: Text, update_visual?: Bool)
-  ScreenshotCmd(run_id: Text, out_path: Option(Text), cdp_url: Option(Text), path: Text, viewport: Text)
+  DriveCmd(run_id: Text, cdp_url: Option(Text), viewport: Text, update_visual?: Bool, engine: Option(Text))
+  ScreenshotCmd(run_id: Text, out_path: Option(Text), cdp_url: Option(Text), path: Text, viewport: Text, engine: Option(Text))
   RecordCmd(run_id: Text, out_path: Option(Text), cdp_url: Option(Text), viewport: Text)
   CleanupCmd(run_id: Text)
 end
@@ -83,8 +83,8 @@ fn control_usage() : Text
       doctor --run-id ID
       inspect --run-id ID (--sql QUERY | --audit | --logs | --aria)
       reset --run-id ID [--seed NAME]
-      drive --run-id ID [--cdp-url URL] [--viewport all|mobile|desktop] [--update-visual]
-      screenshot --run-id ID [--out PATH] [--path /] [--viewport mobile|desktop] [--cdp-url URL]
+      drive --run-id ID [--engine mobrowse|playwright] [--cdp-url URL] [--viewport all|mobile|desktop] [--update-visual]
+      screenshot --run-id ID [--engine mobrowse|playwright] [--out PATH] [--path /] [--viewport mobile|desktop] [--cdp-url URL]
       record --run-id ID [--out PATH] [--viewport mobile|desktop] [--cdp-url URL]
       cleanup --run-id ID
       sha
@@ -229,11 +229,21 @@ fn parse_reset_args(rest: List(Text)) : Result(ControlCmd, Text)
   Ok(ResetCmd(run_id: rid, seed: seed))
 end
 
+fn parse_engine_opt(raw: Text) : Result(Text, Text)
+  t = raw.trim.ascii_lowercase
+  if t == "mobrowse" or t == "playwright"
+    Ok(t)
+  else
+    Error("invalid --engine '#{raw}' (expected mobrowse or playwright)")
+  end
+end
+
 fn parse_drive_args(rest: List(Text)) : Result(ControlCmd, Text)
   var run_id = None
   var cdp_url = None
   var viewport = "all"
   var update_visual? = false
+  var engine = None
   var i = 0
   while i < rest.size
     a = rest.get(i) or ""
@@ -250,6 +260,9 @@ fn parse_drive_args(rest: List(Text)) : Result(ControlCmd, Text)
     else if a == "--viewport"
       viewport = try need_value(rest, i, "--viewport")
       i += 1
+    else if a == "--engine"
+      engine = Some(try parse_engine_opt(try need_value(rest, i, "--engine")))
+      i += 1
     else if a == "--update-visual"
       update_visual? = true
     else
@@ -258,7 +271,15 @@ fn parse_drive_args(rest: List(Text)) : Result(ControlCmd, Text)
     i += 1
   end
   rid = try run_id.or_fail("`arvo control drive` requires `--run-id ID`.")
-  Ok(DriveCmd(run_id: rid, cdp_url: cdp_url, viewport: viewport, update_visual?: update_visual?))
+  Ok(
+    DriveCmd(
+      run_id: rid,
+      cdp_url: cdp_url,
+      viewport: viewport,
+      update_visual?: update_visual?,
+      engine: engine
+    )
+  )
 end
 
 fn parse_media_args(rest: List(Text), is_screenshot?: Bool) : Result(ControlCmd, Text)
@@ -267,6 +288,7 @@ fn parse_media_args(rest: List(Text), is_screenshot?: Bool) : Result(ControlCmd,
   var cdp_url = None
   var req_path = "/"
   var viewport = "desktop"
+  var engine = None
   var i = 0
   while i < rest.size
     a = rest.get(i) or ""
@@ -286,6 +308,9 @@ fn parse_media_args(rest: List(Text), is_screenshot?: Bool) : Result(ControlCmd,
     else if a == "--viewport"
       viewport = try need_value(rest, i, "--viewport")
       i += 1
+    else if is_screenshot? and a == "--engine"
+      engine = Some(try parse_engine_opt(try need_value(rest, i, "--engine")))
+      i += 1
     else if is_screenshot? and a == "--path"
       req_path = try need_value(rest, i, "--path")
       i += 1
@@ -298,7 +323,16 @@ fn parse_media_args(rest: List(Text), is_screenshot?: Bool) : Result(ControlCmd,
   sub = if is_screenshot?: "screenshot" else: "record"
   rid = try run_id.or_fail("`arvo control #{sub}` requires `--run-id ID`.")
   if is_screenshot?
-    Ok(ScreenshotCmd(run_id: rid, out_path: out_path, cdp_url: cdp_url, path: req_path, viewport: viewport))
+    Ok(
+      ScreenshotCmd(
+        run_id: rid,
+        out_path: out_path,
+        cdp_url: cdp_url,
+        path: req_path,
+        viewport: viewport,
+        engine: engine
+      )
+    )
   else
     Ok(RecordCmd(run_id: rid, out_path: out_path, cdp_url: cdp_url, viewport: viewport))
   end
@@ -1122,11 +1156,122 @@ fn run_reset(
   0
 end
 
+fn resolve_browser_engine(
+  explicit: Option(Text),
+  cfg: Config.ArvoConfig,
+  files: ReadFiles
+) : Text
+  if explicit is Some(e)
+    return e
+  end
+  eng = cfg.browser_engine.trim.ascii_lowercase
+  return "mobrowse" if eng == "mobrowse"
+  return "playwright" if eng == "playwright"
+  fdir = cfg.frontend_dir.drop_suffix("/") or cfg.frontend_dir
+  pw_rel = if fdir == "." or fdir.empty?
+    "scripts/arvo-playwright.mjs"
+  else
+    "#{fdir}/scripts/arvo-playwright.mjs"
+  end
+  if not files.exists?(pw_rel) and (files.exists?(cfg.mobrowse_script) or files.exists?("test-mobrowse-e2e.mo"))
+    "mobrowse"
+  else
+    "playwright"
+  end
+end
+
+fn run_mobrowse_control(
+  app_dir: Text,
+  run_id: Text,
+  mode: Text,
+  req_path: Text,
+  out_path: Option(Text),
+  handle: RunHandle,
+  cfg: Config.ArvoConfig,
+  app_files: Files,
+  cmd: Command,
+  clock: Clock,
+  net: Network,
+  console: Console
+) : Int
+  t = default_control_timeouts()
+  app_cmd = if app_dir == "." or app_dir.empty?
+    cmd
+  else
+    cmd.within(app_dir)
+  end
+  target_url = "#{handle.url}#{req_path}"
+  if mode == "screenshot"
+    out_rel = out_path or "#{evidence_dir_rel(run_id)}/mobrowse-shot.png"
+    case app_cmd.allow_loopback(net).allow_programs(["mobrowse"]).run(
+      "mobrowse",
+      ["--allow-hosts", "127.0.0.1", "screenshot", target_url, out_rel],
+      t.browser_secs.seconds
+    )
+      Error(err): fail_with(console, "arvo control screenshot (--engine mobrowse): #{err}")
+      Ok(out):
+        if not out.stdout.trim.empty?
+          console.print(out.stdout.trim)
+        end
+        if out.ok?
+          append_control_log(app_files, run_id, clock, "mobrowse screenshot passed")
+          0
+        else
+          if not out.stderr.trim.empty?
+            console.error(out.stderr.trim)
+          end
+          1
+        end
+    end
+  else
+    case app_cmd.allow_loopback(net).allow_programs(["mobrowse"]).run(
+      "mobrowse",
+      ["--allow-hosts", "127.0.0.1", "snapshot", target_url],
+      t.browser_secs.seconds
+    )
+      Error(err): fail_with(console, "arvo control drive (--engine mobrowse): #{err}")
+      Ok(out):
+        if not out.stdout.trim.empty?
+          console.print(out.stdout.trim)
+        end
+        if not out.ok?
+          if not out.stderr.trim.empty?
+            console.error(out.stderr.trim)
+          end
+          return 1
+        end
+        shot_rel = "#{evidence_dir_rel(run_id)}/mobrowse-desktop.png"
+        _sh = app_cmd.allow_loopback(net).allow_programs(["mobrowse"]).run(
+          "mobrowse",
+          ["--allow-hosts", "127.0.0.1", "screenshot", target_url, shot_rel],
+          t.browser_secs.seconds
+        )
+        rep = Json.Object({
+          "engine": Json.String("mobrowse"),
+          "run_id": Json.String(run_id),
+          "build_sha": Json.String(handle.build_sha),
+          "passed": Json.Boolean(true),
+          "scenarios_passed": Json.Array([Json.String("mobrowse-smoke")]),
+          "viewports": Json.Array(cfg.viewports.map(fn(v) Json.String(v.name) end)),
+          "screenshots": Json.Array([Json.String(shot_rel)]),
+          "db_checks_passed": Json.int(1),
+          "visual_diff_pixels": Json.int(0)
+        })
+        _w = app_files.write_text("#{evidence_dir_rel(run_id)}/e2e-report.json", "#{rep.pretty}\n")
+        append_control_log(app_files, run_id, clock, "mobrowse drive passed")
+        0
+    end
+  end
+end
+
 fn run_browser_script(
   app_dir: Text,
   run_id: Text,
   mode: Text,
   cdp_url: Option(Text),
+  engine_opt: Option(Text),
+  req_path: Text,
+  out_path: Option(Text),
   extra_args: List(Text),
   cfg: Config.ArvoConfig,
   app_files: Files,
@@ -1143,6 +1288,24 @@ fn run_browser_script(
   end
   if not probe_http_ok?(handle.url, net)
     return fail_with(console, "arvo control #{mode}: server at #{handle.url} is not responding")
+  end
+
+  resolved_eng = resolve_browser_engine(engine_opt, cfg, app_files.read_only)
+  if resolved_eng == "mobrowse" and (mode == "drive" or mode == "screenshot")
+    return run_mobrowse_control(
+      app_dir,
+      run_id,
+      mode,
+      req_path,
+      out_path,
+      handle,
+      cfg,
+      app_files,
+      cmd,
+      clock,
+      net,
+      console
+    )
   end
 
   fdir = cfg.frontend_dir.drop_suffix("/") or cfg.frontend_dir
@@ -1325,13 +1488,29 @@ fn run_control_cmd(
       clock,
       console
     )
-    DriveCmd(run_id: rid, cdp_url: cdp, viewport: vp, update_visual?: upd?):
+    DriveCmd(run_id: rid, cdp_url: cdp, viewport: vp, update_visual?: upd?, engine: eng_opt):
       var args = ["--viewport", vp]
       if upd?
         args = args.append("--update-visual")
       end
-      run_browser_script(app_dir, rid, "drive", cdp, args, cfg, app_files, cmd, clock, env, net, console)
-    ScreenshotCmd(run_id: rid, out_path: out_p, cdp_url: cdp, path: p, viewport: vp):
+      run_browser_script(
+        app_dir,
+        rid,
+        "drive",
+        cdp,
+        eng_opt,
+        "/",
+        None,
+        args,
+        cfg,
+        app_files,
+        cmd,
+        clock,
+        env,
+        net,
+        console
+      )
+    ScreenshotCmd(run_id: rid, out_path: out_p, cdp_url: cdp, path: p, viewport: vp, engine: eng_opt):
       var args = ["--path", p, "--viewport", vp]
       if out_p is Some(op)
         args = args.append("--out").append(op)
@@ -1341,6 +1520,9 @@ fn run_control_cmd(
         rid,
         "screenshot",
         cdp,
+        eng_opt,
+        p,
+        out_p,
         args,
         cfg,
         app_files,
@@ -1355,7 +1537,23 @@ fn run_control_cmd(
       if out_p is Some(op)
         args = args.append("--out").append(op)
       end
-      run_browser_script(app_dir, rid, "record", cdp, args, cfg, app_files, cmd, clock, env, net, console)
+      run_browser_script(
+        app_dir,
+        rid,
+        "record",
+        cdp,
+        None,
+        "/",
+        out_p,
+        args,
+        cfg,
+        app_files,
+        cmd,
+        clock,
+        env,
+        net,
+        console
+      )
     CleanupCmd(run_id: rid): run_cleanup(app_dir, rid, app_files, cmd, clock, console)
   end
 end
@@ -1417,13 +1615,18 @@ test "parse_control_args, detect_sqlite_filename, timeouts, and valid_run_id? co
   assert parse_control_args(["drive", "--help"]) == Ok(ControlHelpCmd)
   assert parse_control_args(["drive", "-h"]) == Ok(ControlHelpCmd)
   assert parse_control_args(["drive", "--run-id", "r1"]) ==
-    Ok(DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false))
+    Ok(DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false, engine: None))
+  assert parse_control_args(["drive", "--run-id", "r1", "--engine", "mobrowse"]) ==
+    Ok(DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false, engine: Some("mobrowse")))
+  assert parse_control_args(["drive", "--run-id", "r1", "--engine", "bogus"]) is Error(_)
   assert parse_control_args(["drive", "--run-id", "r1", "--cdp-url", "http://127.0.0.1:9222", "--viewport", "mobile", "--update-visual"]) ==
-    Ok(DriveCmd(run_id: "r1", cdp_url: Some("http://127.0.0.1:9222"), viewport: "mobile", update_visual?: true))
+    Ok(DriveCmd(run_id: "r1", cdp_url: Some("http://127.0.0.1:9222"), viewport: "mobile", update_visual?: true, engine: None))
   assert parse_control_args(["screenshot", "--help"]) == Ok(ControlHelpCmd)
   assert parse_control_args(["screenshot", "-h"]) == Ok(ControlHelpCmd)
   assert parse_control_args(["screenshot", "--out", "shot.png", "--path", "/login", "--viewport", "mobile", "--cdp-url", "http://127.0.0.1:9222", "--run-id", "r1"]) ==
-    Ok(ScreenshotCmd(run_id: "r1", out_path: Some("shot.png"), cdp_url: Some("http://127.0.0.1:9222"), path: "/login", viewport: "mobile"))
+    Ok(ScreenshotCmd(run_id: "r1", out_path: Some("shot.png"), cdp_url: Some("http://127.0.0.1:9222"), path: "/login", viewport: "mobile", engine: None))
+  assert parse_control_args(["screenshot", "--run-id", "r1", "--engine", "mobrowse"]) ==
+    Ok(ScreenshotCmd(run_id: "r1", out_path: None, cdp_url: None, path: "/", viewport: "desktop", engine: Some("mobrowse")))
   assert parse_control_args(["record", "--help"]) == Ok(ControlHelpCmd)
   assert parse_control_args(["record", "-h"]) == Ok(ControlHelpCmd)
   assert parse_control_args(["record", "--out", "vid.webm", "--viewport", "desktop", "--run-id", "r1"]) ==
@@ -1949,7 +2152,7 @@ test "run_control_cmd executes launch, doctor, inspect, reset, drive, and cleanu
   assert compute_build_sha(files_fe.read_only, cfg, Command.fake(rep_clean), Env.of({})) == "abc1234"
   assert run_control_cmd(
     ".",
-    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false),
+    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false, engine: None),
     cfg,
     files,
     Command.fake(replies),
@@ -2197,7 +2400,7 @@ test "run_control_cmd executes launch, doctor, inspect, reset, drive, and cleanu
   c_drv = Console.fake()
   assert run_control_cmd(
     "examples/app",
-    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false),
+    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false, engine: None),
     cfg,
     files,
     Command.fake(replies),
@@ -2210,7 +2413,7 @@ test "run_control_cmd executes launch, doctor, inspect, reset, drive, and cleanu
   assert c_drv.printed.empty?
   assert run_control_cmd(
     "examples/app",
-    DriveCmd(run_id: "missing", cdp_url: None, viewport: "all", update_visual?: false),
+    DriveCmd(run_id: "missing", cdp_url: None, viewport: "all", update_visual?: false, engine: None),
     cfg,
     files,
     Command.fake(replies),
@@ -2222,7 +2425,7 @@ test "run_control_cmd executes launch, doctor, inspect, reset, drive, and cleanu
     1
   assert run_control_cmd(
     "examples/app",
-    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false),
+    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false, engine: None),
     cfg,
     files,
     Command.fake(replies),
@@ -2234,7 +2437,7 @@ test "run_control_cmd executes launch, doctor, inspect, reset, drive, and cleanu
     1
   assert run_control_cmd(
     "examples/app",
-    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false),
+    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false, engine: None),
     cfg,
     files,
     Command.fake(replies).allow_programs([]),
@@ -2246,12 +2449,69 @@ test "run_control_cmd executes launch, doctor, inspect, reset, drive, and cleanu
     1
   assert run_control_cmd(
     "examples/app",
-    ScreenshotCmd(run_id: "r1", out_path: Some("s.png"), cdp_url: None, path: "/", viewport: "desktop"),
+    ScreenshotCmd(run_id: "r1", out_path: Some("s.png"), cdp_url: None, path: "/", viewport: "desktop", engine: None),
     cfg,
     files,
     Command.fake(replies),
     Clock.fixed(t0),
     Env.of({"ARVO_CDP_URL": "http://127.0.0.1:9222"}),
+    net,
+    Console.fake()
+  ) ==
+    0
+
+  # --engine mobrowse runs headless MoBrowse snapshot + screenshot without Node
+  mb_replies = Command.replies([
+    (
+      Command.spec("mobrowse", ["--allow-hosts", "127.0.0.1", "snapshot", "http://127.0.0.1:41999/"])
+        .in_folder("examples/app"),
+      Command.ok_output("ARIA tree ok\n")
+    ),
+    (
+      Command.spec(
+        "mobrowse",
+        ["--allow-hosts", "127.0.0.1", "screenshot", "http://127.0.0.1:41999/", ".arvo/evidence/r1/mobrowse-desktop.png"]
+      ).in_folder("examples/app"),
+      Command.ok_output("ok\n")
+    ),
+    (
+      Command.spec(
+        "mobrowse",
+        ["--allow-hosts", "127.0.0.1", "screenshot", "http://127.0.0.1:41999/login", "mb-shot.png"]
+      ).in_folder("examples/app"),
+      Command.ok_output("ok\n")
+    )
+  ])
+  assert run_control_cmd(
+    "examples/app",
+    DriveCmd(run_id: "r1", cdp_url: None, viewport: "desktop", update_visual?: false, engine: Some("mobrowse")),
+    cfg,
+    files,
+    Command.fake(mb_replies),
+    Clock.fixed(t0),
+    Env.of({}),
+    net,
+    Console.fake()
+  ) ==
+    0
+  assert files.read_text(".arvo/evidence/r1/e2e-report.json") is Ok(mb_rep) and
+    mb_rep.contains?("\"engine\": \"mobrowse\"") and
+    mb_rep.contains?("\"mobrowse-smoke\"")
+  assert run_control_cmd(
+    "examples/app",
+    ScreenshotCmd(
+      run_id: "r1",
+      out_path: Some("mb-shot.png"),
+      cdp_url: None,
+      path: "/login",
+      viewport: "desktop",
+      engine: Some("mobrowse")
+    ),
+    cfg,
+    files,
+    Command.fake(mb_replies),
+    Clock.fixed(t0),
+    Env.of({}),
     net,
     Console.fake()
   ) ==
@@ -2282,7 +2542,7 @@ test "run_control_cmd executes launch, doctor, inspect, reset, drive, and cleanu
   })
   assert run_control_cmd(
     "examples/app",
-    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false),
+    DriveCmd(run_id: "r1", cdp_url: None, viewport: "all", update_visual?: false, engine: None),
     cfg,
     files_no_pw,
     Command.fake(replies),

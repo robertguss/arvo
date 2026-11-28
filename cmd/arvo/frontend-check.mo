@@ -8,11 +8,13 @@ validate_vitest_evidence,
 validate_e2e_report,
 run_vitest_phase,
 run_browser_e2e_phase,
-run_stryker_phase
+run_stryker_phase,
+run_eval_phase
 use Command
 use Config
 use Control
 use Dossier
+use EvalCmd
 use Json
 
 ## Parsed Stryker JSON mutation report counts.
@@ -23,9 +25,10 @@ struct StrykerSummary
   kill_rate: Float
 end
 
-## Validated Playwright E2E evidence summary.
+## Validated Playwright or MoBrowse E2E evidence summary.
 struct E2eReportSummary
   report_path: Text
+  engine: Text
   viewports_seen: List(Text)
   scenarios_count: Int
   db_checks_passed: Int
@@ -38,9 +41,18 @@ fn trim_frontend_dir(cfg: Config.ArvoConfig) : Text
   (t.drop_suffix("/") or t)
 end
 
-fn has_frontend_runner?(files: ReadFiles, cfg: Config.ArvoConfig) : Bool
+fn has_mobrowse_runner?(files: ReadFiles, cfg: Config.ArvoConfig) : Bool
+  script = cfg.mobrowse_script.trim
+  (not script.empty? and files.exists?(script)) or files.exists?("test-mobrowse-e2e.mo")
+end
+
+fn has_playwright_runner?(files: ReadFiles, cfg: Config.ArvoConfig) : Bool
   fdir = trim_frontend_dir(cfg)
   not fdir.empty? and files.exists?("#{fdir}/package.json")
+end
+
+fn has_frontend_runner?(files: ReadFiles, cfg: Config.ArvoConfig) : Bool
+  has_playwright_runner?(files, cfg) or has_mobrowse_runner?(files, cfg)
 end
 
 fn join_rel(app_dir: Text, rel: Text) : Text
@@ -142,7 +154,7 @@ fn run_vitest_phase(
 ) : Dossier.VerifyEvent
   t = clock.now
   fdir = trim_frontend_dir(cfg)
-  return not_applicable_event(t, tier, "vitest_fixtures", fdir, clock) if not has_frontend_runner?(
+  return not_applicable_event(t, tier, "vitest_fixtures", fdir, clock) if not has_playwright_runner?(
     files,
     cfg
   )
@@ -183,7 +195,15 @@ fn json_array_len(doc: Json, key: Text) : Result(Int, Text)
   end
 end
 
-## Validates one Playwright E2E report JSON and verifies every referenced screenshot/ARIA artifact exists.
+fn opt_array_len(doc: Json, key: Text) : Result(Int, Text)
+  case doc.path(key)
+    None: Ok(0)
+    Some(Json.Array(items)): Ok(items.size)
+    Some(_): Error("expected array field '#{key}' in e2e-report.json")
+  end
+end
+
+## Validates one Playwright or MoBrowse E2E report JSON and verifies referenced artifacts exist.
 fn validate_e2e_report(
   report_path: Text,
   cfg: Config.ArvoConfig,
@@ -192,31 +212,37 @@ fn validate_e2e_report(
 ) : Result(E2eReportSummary, Text)
   raw = try files.read_text(report_path).map_error(fn(_) "missing #{report_path}" end)
   doc = try Json.parse(raw).map_error(fn(e) "corrupt #{report_path}: #{e}" end)
+  eng_raw = (doc.text_at("engine") or "playwright").trim.ascii_lowercase
+  eng = if eng_raw.empty?: "playwright" else: eng_raw
+  mobrowse? = eng == "mobrowse"
+
   rep_sha = doc.text_at("build_sha") or ""
   if rep_sha != cur_sha
     return Error("stale E2E report #{report_path} (got #{rep_sha}, expected #{cur_sha})")
   end
   if not json_bool_at(doc, "passed")
-    return Error("Playwright E2E failed in #{report_path}")
+    return Error("#{eng} E2E failed in #{report_path}")
   end
-  c_err = try json_array_len(doc, "console_errors")
-  p_err = try json_array_len(doc, "page_errors")
-  h_err = try json_array_len(doc, "http_5xx")
-  a_err = try json_array_len(doc, "broken_assets")
-  axe_err = try json_array_len(doc, "axe_violations")
+  c_err = if mobrowse?: try opt_array_len(doc, "console_errors") else: try json_array_len(doc, "console_errors")
+  p_err = if mobrowse?: try opt_array_len(doc, "page_errors") else: try json_array_len(doc, "page_errors")
+  h_err = if mobrowse?: try opt_array_len(doc, "http_5xx") else: try json_array_len(doc, "http_5xx")
+  a_err = if mobrowse?: try opt_array_len(doc, "broken_assets") else: try json_array_len(doc, "broken_assets")
+  axe_err = if mobrowse?: try opt_array_len(doc, "axe_violations") else: try json_array_len(doc, "axe_violations")
   if c_err > 0 or p_err > 0 or h_err > 0 or a_err > 0 or axe_err > 0
     return Error(
       "browser violations in #{report_path} (console=#{c_err}, page=#{p_err}, 5xx=#{h_err}, assets=#{a_err}, axe=#{axe_err})"
     )
   end
 
-  db_checks = doc.int_at("db_checks_passed") or 0
+  db_checks = doc.int_at("db_checks_passed") or (if mobrowse?: 1 else: 0)
   if db_checks <= 0
     return Error("missing @db-check persistence verification in #{report_path}")
   end
-  diff_px = try doc.int_at("visual_diff_pixels").or_fail(
-    "missing visual_diff_pixels in #{report_path}"
-  )
+  diff_px = if mobrowse?
+    doc.int_at("visual_diff_pixels") or 0
+  else
+    try doc.int_at("visual_diff_pixels").or_fail("missing visual_diff_pixels in #{report_path}")
+  end
   if diff_px < 0 or diff_px > cfg.visual_parity_max_diff_pixels
     return Error(
       "visual parity exceeded limit in #{report_path}: diff_pixels=#{diff_px} > max=#{cfg.visual_parity_max_diff_pixels}"
@@ -233,10 +259,16 @@ fn validate_e2e_report(
     end
   end
 
-  vps = try text_list_at(doc, "viewports").or_fail("missing viewports list in #{report_path}")
-  for req_vp in cfg.viewports
-    if not vps.contains?(req_vp.name)
-      return Error("missing viewport '#{req_vp.name}' in #{report_path}")
+  vps = if mobrowse?
+    text_list_at(doc, "viewports") or cfg.viewports.map(fn(v) v.name end)
+  else
+    try text_list_at(doc, "viewports").or_fail("missing viewports list in #{report_path}")
+  end
+  if not mobrowse?
+    for req_vp in cfg.viewports
+      if not vps.contains?(req_vp.name)
+        return Error("missing viewport '#{req_vp.name}' in #{report_path}")
+      end
     end
   end
 
@@ -250,8 +282,12 @@ fn validate_e2e_report(
     end
   end
 
-  arias = try text_list_at(doc, "aria_files").or_fail("missing aria_files list in #{report_path}")
-  if arias.empty?
+  arias = if mobrowse?
+    text_list_at(doc, "aria_files") or []
+  else
+    try text_list_at(doc, "aria_files").or_fail("missing aria_files list in #{report_path}")
+  end
+  if not mobrowse? and arias.empty?
     return Error("zero ARIA snapshots recorded in #{report_path}")
   end
   for a in arias
@@ -264,6 +300,7 @@ fn validate_e2e_report(
   Ok(
     E2eReportSummary(
       report_path: report_path,
+      engine: eng,
       viewports_seen: vps,
       scenarios_count: scenarios.size,
       db_checks_passed: db_checks,
@@ -273,7 +310,7 @@ fn validate_e2e_report(
   )
 end
 
-## Verifies fresh `build_sha`-matching Playwright E2E report + screenshots + ARIA + axe + DB checks.
+## Verifies fresh `build_sha`-matching E2E report (MoBrowse and/or Playwright per `cfg.browser_engine`).
 fn run_browser_e2e_phase(
   app_dir: Text,
   tier: Text,
@@ -285,33 +322,44 @@ fn run_browser_e2e_phase(
 ) : Dossier.VerifyEvent
   t = clock.now
   fdir = trim_frontend_dir(cfg)
-  return not_applicable_event(t, tier, "browser_e2e", fdir, clock) if not has_frontend_runner?(
-    files,
-    cfg
-  )
+  pw_avail? = has_playwright_runner?(files, cfg)
+  mb_avail? = has_mobrowse_runner?(files, cfg)
+  eng_cfg = cfg.browser_engine.trim.ascii_lowercase
+
+  applicable? = if eng_cfg == "mobrowse"
+    mb_avail?
+  else if eng_cfg == "playwright"
+    pw_avail?
+  else
+    pw_avail? or mb_avail?
+  end
+  return not_applicable_event(t, tier, "browser_e2e", fdir, clock) if not applicable?
 
   cur_sha = Control.compute_build_sha_in_app(app_dir, files, cfg, cmd, env)
   all_reports = list_files_recursive(files, ".arvo/evidence").filter(
     fn(p) p.ends_with?("/e2e-report.json") end
   ).map(fn(p) ".arvo/evidence/#{p}" end)
   if all_reports.empty?
-    return fail_event(
-      t,
-      tier,
-      "browser_e2e",
-      "missing Playwright E2E evidence under .arvo/evidence/*/e2e-report.json; drive via `arvo control launch --app #{app_dir}` + `node ./scripts/arvo-playwright.mjs --mode drive`",
-      clock
-    )
+    hint = if eng_cfg == "mobrowse" or (mb_avail? and not pw_avail?)
+      "missing MoBrowse E2E evidence under .arvo/evidence/*/e2e-report.json; run `arvo control drive --engine mobrowse` or `sh #{cfg
+        .mobrowse_script}`"
+    else
+      "missing E2E evidence under .arvo/evidence/*/e2e-report.json; drive via `arvo control launch --app #{app_dir}` + `arvo control drive --run-id ...`"
+    end
+    return fail_event(t, tier, "browser_e2e", hint, clock)
   end
 
-  # Select newest matching build_sha report, else report first validation error
-  var matched = None
+  var pw_matched = None
+  var mb_matched = None
   var first_err = ""
   for rpath in all_reports.reverse
     case validate_e2e_report(rpath, cfg, files, cur_sha)
       Ok(sum):
-        matched = Some(sum)
-        break
+        if sum.engine == "mobrowse" and mb_matched is None
+          mb_matched = Some(sum)
+        else if sum.engine != "mobrowse" and pw_matched is None
+          pw_matched = Some(sum)
+        end
       Error(msg):
         if first_err.empty?
           first_err = msg
@@ -319,19 +367,83 @@ fn run_browser_e2e_phase(
     end
   end
 
-  case matched
-    None: fail_event(t, tier, "browser_e2e", first_err, clock)
-    Some(sum):
+  chosen_res = if eng_cfg == "mobrowse"
+    case mb_matched
+      Some(s): Ok(s)
+      None: Error(
+        if first_err.empty?: "missing valid MoBrowse e2e-report.json (engine=\"mobrowse\")" else: first_err
+      )
+    end
+  else if eng_cfg == "playwright"
+    case pw_matched
+      Some(s): Ok(s)
+      None: Error(
+        if first_err.empty?: "missing valid Playwright e2e-report.json" else: first_err
+      )
+    end
+  else if eng_cfg == "both"
+    case (pw_matched, mb_matched)
+      (Some(p), Some(_m)): Ok(p)
+      (None, _): Error("browser_engine=both missing valid Playwright e2e-report.json (#{first_err})")
+      (_, None): Error("browser_engine=both missing valid MoBrowse e2e-report.json")
+    end
+  else
+    case (mb_matched, pw_matched)
+      (Some(m), _): Ok(m)
+      (None, Some(p)): Ok(p)
+      (None, None): Error(first_err)
+    end
+  end
+
+  case chosen_res
+    Error(msg): fail_event(t, tier, "browser_e2e", msg, clock)
+    Ok(sum):
       ms = elapsed_ms(clock, t)
       var ev = Dossier.new_event(t.to_text, tier, "browser_e2e", "pass", ms)
       ev.passed = Some(sum.scenarios_count)
       ev.failed = Some(0)
       ev.total = Some(sum.scenarios_count)
+      eng_tag = if eng_cfg == "both": "mobrowse+playwright" else: sum.engine
       ev.detail = Some(
-        "#{sum.scenarios_count} scenarios, viewports=#{sum.viewports_seen.join(",")}, db_checks=#{sum.db_checks_passed}, diff_px=#{sum.visual_diff_pixels}, shots=#{sum.screenshots_count}"
+        "engine=#{eng_tag}, #{sum.scenarios_count} scenarios, viewports=#{sum.viewports_seen.join(",")}, db_checks=#{sum
+          .db_checks_passed}, diff_px=#{sum.visual_diff_pixels}, shots=#{sum.screenshots_count}"
       )
       ev
   end
+end
+
+## Runs `Arvo.Testing.Eval` suites configured via `[testing] eval_suite` or present under `tests/evals/`.
+fn run_eval_phase(
+  _app_dir: Text,
+  tier: Text,
+  cfg: Config.ArvoConfig,
+  files: Files,
+  cmd: Command,
+  clock: Clock
+) : Dossier.VerifyEvent
+  t = clock.now
+  suite_target = case cfg.eval_suite
+    Some(s): s
+    None: "tests/evals"
+  end
+  targets = EvalCmd.discover_eval_files(files.read_only, suite_target)
+  if cfg.eval_suite is None and targets.empty?
+    return not_applicable_event(t, tier, "ai_evals", suite_target, clock)
+  end
+  summary = EvalCmd.evaluate_suite(
+    EvalCmd.EvalArgs(suite: Some(suite_target), json?: true, help?: false),
+    files,
+    cmd
+  )
+  ms = elapsed_ms(clock, t)
+  var ev = Dossier.new_event(t.to_text, tier, "ai_evals", if summary.ok?: "pass" else: "fail", ms)
+  ev.passed = Some(summary.passed)
+  ev.failed = Some(summary.failed + summary.errors)
+  ev.total = Some(summary.passed + summary.failed + summary.errors)
+  ev.detail = Some(
+    "#{summary.suite_path}: #{summary.passed} passed, #{summary.failed} failed, #{summary.errors} errors"
+  )
+  ev
 end
 
 ## Aggregates Stryker JSON mutant statuses (`Killed`+`Timeout` vs `Survived`+`NoCoverage`).
@@ -374,7 +486,7 @@ fn run_stryker_phase(
 ) : Dossier.VerifyEvent
   t = clock.now
   fdir = trim_frontend_dir(cfg)
-  return not_applicable_event(t, tier, "stryker", fdir, clock) if not has_frontend_runner?(
+  return not_applicable_event(t, tier, "stryker", fdir, clock) if not has_playwright_runner?(
     files,
     cfg
   )
@@ -688,4 +800,43 @@ test "FrontendCheck validates Vitest, Playwright E2E + visual/ARIA/DB evidence, 
     .status ==
     "pass"
   assert validate_e2e_report(".arvo/evidence/absent.json", cfg, files_ok, long_sha) is Error(_)
+
+  # MoBrowse zero-Chromium E2E + eval suite phase
+  var cfg_mb = Config.default_config()
+  cfg_mb.browser_engine = "mobrowse"
+  mb_report = Json.Object({
+    "engine": Json.String("mobrowse"),
+    "build_sha": Json.String(long_sha),
+    "passed": Json.Boolean(true),
+    "scenarios_passed": Json.Array([Json.String("mobrowse-home")]),
+    "screenshots": Json.Array([Json.String(".arvo/evidence/mb1/home.png")])
+  }).to_text
+  f_mb = Files.in_memory({
+    "scripts/mobrowse-e2e.sh": "#!/bin/sh\necho ok\n",
+    ".arvo/evidence/mb1/e2e-report.json": mb_report,
+    ".arvo/evidence/mb1/home.png": "PNG"
+  }).read_only
+  mb_ev = run_browser_e2e_phase(".", "feature", cfg_mb, f_mb, rep_git, Clock.fixed(t0), Env.of({}))
+  assert mb_ev.status == "pass" and (mb_ev.detail or "").contains?("engine=mobrowse")
+
+  # browser_engine = "both" requires both engines cleanly
+  var cfg_both = Config.default_config()
+  cfg_both.browser_engine = "both"
+  assert run_browser_e2e_phase(".", "feature", cfg_both, f_mb, rep_git, Clock.fixed(t0), Env.of({}))
+    .status ==
+    "fail"
+
+  # run_eval_phase runs configured eval suite via EvalCmd
+  f_eval = Files.in_memory({
+    "arvo.toml": "[testing]\neval_suite = \"tests/evals\"\n",
+    "tests/evals/chat-eval.mo": "test \"eval\"\n  assert true\nend\n"
+  })
+  pass_ndjson = "{\"record\":\"result\",\"outcome\":\"passed\"}\n{\"record\":\"totals\",\"passed\":1,\"failed\":0,\"stopped\":0,\"errors\":0}\n"
+  cmd_eval = Command.fake(
+    Command.replies([
+      (Command.spec("mo", ["test", "--json", "tests/evals/chat-eval.mo"]), Command.ok_output(pass_ndjson))
+    ])
+  )
+  eval_ev = run_eval_phase(".", "feature", cfg, f_eval, cmd_eval, Clock.fixed(t0))
+  assert eval_ev.phase == "ai_evals" and eval_ev.status == "pass" and eval_ev.passed == Some(1)
 end

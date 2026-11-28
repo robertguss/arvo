@@ -12,6 +12,7 @@ summary_to_json,
 evaluate_suite,
 run_eval_cmd
 use Command
+use Config
 use Dossier
 use Json
 
@@ -119,11 +120,17 @@ fn discover_eval_files(files: ReadFiles, raw_suite: Text) : List(Text)
   end
 end
 
-fn resolve_suite_path(_files: ReadFiles, explicit: Option(Text)) : Text
+fn resolve_suite_path(files: ReadFiles, explicit: Option(Text)) : Text
   if explicit is Some(p)
-    trim_trailing_slashes(p)
-  else
-    "tests/evals"
+    return trim_trailing_slashes(p)
+  end
+  case Config.load(files)
+    Ok(cfg):
+      case cfg.eval_suite
+        Some(es) if not es.trim.empty?: trim_trailing_slashes(es)
+        Some(_) | None: "tests/evals"
+      end
+    Error(_): "tests/evals"
   end
 end
 

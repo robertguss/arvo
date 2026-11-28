@@ -42,6 +42,7 @@ end
 struct E2eView
   present?: Bool
   run_id: Text
+  engine: Text
   build_sha: Text
   viewports: List(Text)
   scenarios_passed: List(Text)
@@ -283,6 +284,7 @@ fn empty_e2e_view() : E2eView
   E2eView(
     present?: false,
     run_id: "",
+    engine: "playwright",
     build_sha: "",
     viewports: [],
     scenarios_passed: [],
@@ -341,9 +343,11 @@ fn load_e2e_view(files: ReadFiles, cur_sha: Text) : E2eView
                   VisualShot(label: shot_label_from_path(sp), rel_path: sp, data_uri: uri)
                 )
               end
+              eng = (doc.text_at("engine") or "playwright").trim
               E2eView(
                 present?: true,
                 run_id: doc.text_at("run_id") or "",
+                engine: if eng.empty?: "playwright" else: eng,
                 build_sha: doc.text_at("build_sha") or "",
                 viewports: json_text_array(doc, "viewports"),
                 scenarios_passed: json_text_array(doc, "scenarios_passed"),
@@ -450,7 +454,13 @@ fn render_visual_strip(e2e: E2eView, build_sha: Text) : Text
   else
     ""
   end
-  meta = "<p class=\"meta\">Run <code>#{html_escape(e2e.run_id)}</code>#{stale_badge} · Viewports: <strong>#{html_escape(
+  eng_label = if e2e.engine == "mobrowse"
+    "MoBrowse (zero-Chromium)"
+  else
+    html_escape(e2e.engine)
+  end
+  eng_badge = " <span class=\"pill badge-pass\">Engine: #{eng_label}</span>"
+  meta = "<p class=\"meta\">Run <code>#{html_escape(e2e.run_id)}</code>#{eng_badge}#{stale_badge} · Viewports: <strong>#{html_escape(
     e2e.viewports.join(", ")
   )}</strong> · Scenarios: <strong>#{e2e.scenarios_passed.size}</strong> · Axe violations: <strong>#{e2e
     .axe_count}</strong> · Console/Page/5xx/Assets: <strong>#{e2e.console_errors}/#{e2e.page_errors}/#{e2e
@@ -521,6 +531,17 @@ fn format_event_metrics(ev: Dossier.VerifyEvent) : Text
   end
 end
 
+fn render_eval_card(events: List(Dossier.VerifyEvent)) : Text
+  case find_event(events, "ai_evals")
+    None: ""
+    Some(ev):
+      cls = if ev.status == "pass": "badge-pass" else if ev.status == "warn": "badge-warn" else: "badge-fail"
+      "<div class=\"attention-box\"><strong>AI Evals:</strong> <span class=\"pill #{cls}\">#{html_escape(
+        ev.status.ascii_uppercase
+      )}</span> #{html_escape(ev.detail or format_event_metrics(ev))}</div>"
+  end
+end
+
 fn render_scorecard_section(events: List(Dossier.VerifyEvent)) : Text
   var rows = []
   for ev in events
@@ -539,7 +560,8 @@ fn render_scorecard_section(events: List(Dossier.VerifyEvent)) : Text
       )}</td></tr>"
     )
   end
-  "<section id=\"scorecard\" class=\"card\">\n  <h2>4. Adversarial &amp; Mutation Scorecard</h2>\n  <table><thead><tr><th>Phase</th><th>Status</th><th>Metrics</th><th>Duration</th><th>Detail</th></tr></thead><tbody>#{rows
+  eval_box = render_eval_card(events)
+  "<section id=\"scorecard\" class=\"card\">\n  <h2>4. Adversarial &amp; Mutation Scorecard</h2>\n  #{eval_box}\n  <table><thead><tr><th>Phase</th><th>Status</th><th>Metrics</th><th>Duration</th><th>Detail</th></tr></thead><tbody>#{rows
     .join("")}</tbody></table>\n</section>"
 end
 
@@ -1329,4 +1351,15 @@ test "DossierHtml renders 6-section static HTML, embeds base64 PNGs, and keeps P
     Env.of({})
   ) is
     Error(_)
+
+  # MoBrowse zero-Chromium engine badge + AI Evals scorecard card
+  mb_e2e = "{\"engine\":\"mobrowse\",\"run_id\":\"mb_1\",\"build_sha\":\"abc1234\",\"passed\":true,\"viewports\":[\"desktop\"],\"scenarios_passed\":[\"home\"],\"screenshots\":[]}"
+  f_mb = Files.in_memory({".arvo/evidence/mb_1/e2e-report.json": mb_e2e})
+  var ev_ai = Dossier.new_event("t", "feature", "ai_evals", "pass", 25)
+  ev_ai.passed = Some(3)
+  ev_ai.detail = Some("tests/evals: 3 passed, 0 failed")
+  assert generate_dossier(".", "feature", cfg, f_mb, Some([ev_ai]), Some(25), git_cmd, Env.of({})) is Ok(_)
+  assert f_mb.read_text(".arvo/dossier/index.html") is Ok(mb_html)
+  assert mb_html.contains?("MoBrowse (zero-Chromium)")
+  assert mb_html.contains?("AI Evals:") and mb_html.contains?("3 passed, 0 failed")
 end

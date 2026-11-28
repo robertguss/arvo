@@ -65,7 +65,12 @@ struct ArvoConfig
   strength_min_kill_rate: Float
   viewports: List(Viewport)
   visual_parity_max_diff_pixels: Int
+  browser_engine: Text
+  mobrowse_script: Text
+  eval_suite: Option(Text)
   base_ref: Option(Text)
+  prerender_routes: List(Text)
+  prerender_out: Text
   tamper_globs: List(Text)
   deploy: DeployConfig
   backup: BackupConfig
@@ -127,7 +132,12 @@ fn default_config() : ArvoConfig
       Viewport(name: "desktop", width: 1280, height: 800)
     ],
     visual_parity_max_diff_pixels: 0,
+    browser_engine: "auto",
+    mobrowse_script: "scripts/mobrowse-e2e.sh",
+    eval_suite: None,
     base_ref: None,
+    prerender_routes: [],
+    prerender_out: "public/prerender",
     tamper_globs: [
       "specs/features/**/*.feature.md",
       "snapshots/**/*",
@@ -412,6 +422,16 @@ fn parse(toml_text: Text) : Result(ArvoConfig, Text)
         cfg.visual_parity_max_diff_pixels = try val.to_int.or_fail(
           "invalid visual_parity_max_diff_pixels '#{val}'"
         )
+      else if key == "browser_engine"
+        eng = (try unquote_string(val)).trim.ascii_lowercase
+        if eng != "auto" and eng != "mobrowse" and eng != "playwright" and eng != "both"
+          return Error("invalid browser_engine '#{eng}' (expected auto, mobrowse, playwright, or both)")
+        end
+        cfg.browser_engine = eng
+      else if key == "mobrowse_script"
+        cfg.mobrowse_script = try unquote_string(val)
+      else if key == "eval_suite"
+        cfg.eval_suite = opt_non_empty(try unquote_string(val))
       else if key == "base_ref"
         parsed_ref = (try unquote_string(val)).trim
         cfg.base_ref = if parsed_ref.empty?: None else: Some(parsed_ref)
@@ -554,14 +574,21 @@ test "Config parses Spec 4.2 arvo.toml with multiline arrays, viewports, comment
   assert parse("[testing.tamper_protected]\nglobs = []\n") is Ok(cfg_empty_globs)
   assert cfg_empty_globs.tamper_globs == default_config().tamper_globs
   assert parse(
-    "[testing]\nbase_ref = \"origin/release\"\n[testing.tamper_protected]\nglobs = [\"custom/**/*\"]\n"
+    "[testing]\nbase_ref = \"origin/release\"\nbrowser_engine = \"mobrowse\"\nmobrowse_script = \"scripts/custom-mb.sh\"\neval_suite = \"tests/evals\"\n[testing.tamper_protected]\nglobs = [\"custom/**/*\"]\n"
   ) is
     Ok(cfg_custom_tamper)
   assert cfg_custom_tamper.base_ref == Some("origin/release")
+  assert cfg_custom_tamper.browser_engine == "mobrowse"
+  assert cfg_custom_tamper.mobrowse_script == "scripts/custom-mb.sh"
+  assert cfg_custom_tamper.eval_suite == Some("tests/evals")
+  assert parse("[testing]\nbrowser_engine = \"chrome\"\n") is Error(_)
   assert cfg_custom_tamper.tamper_globs.contains?("arvo.toml")
   assert cfg_custom_tamper.tamper_globs.contains?("custom/**/*")
 
   def = default_config()
+  assert def.browser_engine == "auto"
+  assert def.mobrowse_script == "scripts/mobrowse-e2e.sh"
+  assert def.eval_suite == None
   assert def.max_queries_per_get == 10
   assert def.visual_parity_max_diff_pixels == 0
   assert def.sim_tier1_seeds == 200
