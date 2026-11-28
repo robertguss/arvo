@@ -149,7 +149,7 @@ fn render_ssr_inertia(
   head = Seo.render_head_tags(seo)
   fallback_cfg = Inertia.InertiaConfig(
     app_title: seo.title,
-    version: "0.6.0",
+    version: "0.6.1",
     vite_dev_url: None,
     entry_js: "/assets/main.js",
     entry_css: ["/assets/main.css"],
@@ -164,7 +164,7 @@ fn render_ssr_inertia(
     Error(_): fallback_cfg
   end
   ssr_body = Inertia.load_prerendered_body(rf, "public/prerender", route_path) or ""
-  shared = SharedProps(app_name: "arvo-ai-starter", version: "0.6.0")
+  shared = SharedProps(app_name: "arvo-ai-starter", version: "0.6.1")
   p_fields = case props.to_json
     Json.Object(m): m
     Json.Null | Json.Boolean(_) | Json.Number(_) | Json.String(_) | Json.Array(_): {}
@@ -258,7 +258,7 @@ fn robots(_req: Api.Request) : Result(Api.Response, AppError)
 end
 
 fn sample_registry() : Metrics.MetricsRegistry
-  Metrics.new_registry("arvo-ai-starter", "0.6.0")
+  Metrics.new_registry("arvo-ai-starter", "0.6.1")
     .record_http_request("GET", "/", 200, 4.2)
     .record_ai_call("openai", "gpt-5-mini", 48, 22, 185.0, true)
 end

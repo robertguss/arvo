@@ -30,7 +30,7 @@ fn docs_catalog() : List(DocPage)
   [
     DocPage(
       slug: "getting-started",
-      title: "Getting Started with Arvo v0.6.0",
+      title: "Getting Started with Arvo v0.6.1",
       summary: "Build calm, single-binary full-stack Mo + React 19 apps without Node in production.",
       body: "Install mo and arvo, scaffold an app with arvo new --db modb --auth full --mobrowse, and serve static Vite SSR bundles and APIs from a single binary."
     ),
@@ -161,7 +161,7 @@ fn home(_req: Api.Request) : Result(Api.Response, DocsError)
   """
   Ok(
     html_page(
-      "Arvo Documentation (v0.6.0)",
+      "Arvo Documentation (v0.6.1)",
       "Single-binary Arvo web framework documentation powered by Arvo.Seo and Arvo.Modb.Rag.",
       "#{site_base}/",
       body
@@ -253,7 +253,7 @@ end
 
 ## Prometheus `0.0.4` exposition endpoint (`/metrics`).
 fn metrics(_req: Api.Request) : Result(Api.Response, DocsError)
-  reg = Metrics.new_registry("arvo-docs", "0.6.0").record_http_request("GET", "/", 200, 1.8)
+  reg = Metrics.new_registry("arvo-docs", "0.6.1").record_http_request("GET", "/", 200, 1.8)
   Ok(Metrics.prometheus_response(reg))
 end
 
