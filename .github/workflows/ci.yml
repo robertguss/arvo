@@ -1,0 +1,79 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  arvo-mo:
+    name: Arvo Core, SQLite, CLI, Strength, MoDB & MoBrowse
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout arvo
+        uses: actions/checkout@v4
+        with:
+          path: arvo
+
+      - name: Checkout modb
+        uses: actions/checkout@v4
+        with:
+          repository: robertguss/modb
+          path: modb
+
+      - name: Checkout mobrowse
+        uses: actions/checkout@v4
+        with:
+          repository: robertguss/mobrowse
+          path: mobrowse
+
+      - name: Install system packages (jq, sqlite3)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq jq sqlite3
+
+      - name: Install mo binary with SHA-256 verification
+        run: |
+          set -euo pipefail
+          effective="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/robertguss/mo/releases/latest")"
+          tag="${effective##*/}"
+          archive="mo-${tag}-x86_64-linux.tar.gz"
+          base="https://github.com/robertguss/mo/releases/download/${tag}"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          curl -fsSL "${base}/${archive}" -o "${work}/${archive}"
+          curl -fsSL "${base}/SHA256SUMS.txt" -o "${work}/SHA256SUMS.txt"
+          (cd "$work" && grep " ${archive}\$" SHA256SUMS.txt | sha256sum -c -)
+          tar -xzf "${work}/${archive}" -C "$work"
+          mkdir -p "$HOME/.local/bin"
+          install -m 0755 "${work}/mo-${tag}-x86_64-linux/mo" "$HOME/.local/bin/mo"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/mo" --version
+
+      - name: Run full Arvo verification suite
+        working-directory: arvo
+        run: MODB_PATH="$GITHUB_WORKSPACE/modb" MOBROWSE_PATH="$GITHUB_WORKSPACE/mobrowse" ./scripts/test.sh
+
+  arvo-react:
+    name: "@arvo/react Typecheck, Build, Test & Pack"
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout arvo
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: packages/arvo-react/package-lock.json
+
+      - name: Typecheck, build, test, and inspect npm tarball
+        run: |
+          set -euo pipefail
+          npm --prefix packages/arvo-react install --no-audit --no-fund
+          npm --prefix packages/arvo-react run typecheck
+          npm --prefix packages/arvo-react run build
+          npm --prefix packages/arvo-react test
+          (cd packages/arvo-react && npm pack --dry-run)

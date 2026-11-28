@@ -150,12 +150,12 @@ fn usage(topic: Option(Text)) : Text
       usage: arvo <command> [--app DIR] [flags]
 
       Commands:
-        new <app-name> [--db modb|sqlite] [--auth full|allowlist|none]  Scaffold a full-stack Arvo app
+        new <app-name> [--db modb|sqlite] [--auth full|allowlist|none] [--ai] [--mobrowse]  Scaffold a full-stack Arvo app
         dev [--app DIR] [--port 8080] [--vite-port 5173] [--no-vite]     Run Vite HMR + mo serve --watch
-        gen <resource|auth|page|job|mcp-tool> <Name> [fields...]         Generate explicit Mo + React code
+        gen <resource|auth|page|job|mcp-tool|ai-agent|approval-action> <Name> [fields...]  Generate explicit Mo + React code
         doctor [--app DIR] [--prod] [--json]                             Run readiness, secret hygiene & hardening checks
-        build [--app DIR] [--out DIR] [--skip-frontend] [--dry-run]      Build frontend & bundle standalone vendor/ release
-        deploy [init|HOST] [--app DIR] [--bootstrap-env] [--rollback]    Deploy self-contained bundle to exe.dev VM
+        build [--app DIR] [--out DIR] [--skip-frontend] [--prerender] [--dry-run]  Build frontend & bundle standalone vendor/ release
+        deploy [init|HOST] [--app DIR] [--bootstrap-env] [--blue-green] [--rollback]  Deploy self-contained bundle to exe.dev VM
         backup <sync|restore|verify|local> [--app DIR] [flags]           Run MoDB/SQLite snapshots, verify, or S3 delta sync
         contracts [--app DIR] [--check]                         Generate/verify frontend/src/arvo.gen.ts from Json.schema[T]()
         verify [--app DIR] [--tier fast|feature|full] [--json]  Run verification checks, tamper check, and write verify.jsonl
@@ -163,7 +163,7 @@ fn usage(topic: Option(Text)) : Text
         sim [--app DIR] [--entry FILE] [--only NAME]            Run Arvo.Sim simulation tests
         control <subcmd> [--app DIR] [flags]                    Manage isolated runtime instances (launch, doctor, inspect, reset, drive, cleanup)
         statechart [check|render] [--app DIR] [--out DIR]       Explore Jobs/Session/Auth statecharts, replay code, & check sync commits
-        replay <capture|gen> [--app DIR] [flags]                Capture sanitized failure bundle or generate regression test
+        replay <capture|gen|pull> [--app DIR] [flags]           Capture/pull sanitized failure bundle or generate regression test
         bench --baseline-cmd A --candidate-cmd B [flags]        Alternating A/B/A/B benchmark with 7-question checklist
         eval [--app DIR] [--suite PATH] [--json]                Run deterministic Arvo.Testing.Eval AI eval suites
         mcp [--app DIR] [--help]                                Start stdio MCP JSON-RPC 2.0 server for coding agents
