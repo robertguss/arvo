@@ -7,11 +7,17 @@ EvalCase(..),
 EvalObservation(..),
 EvalCaseResult(..),
 EvalReport(..),
+EvalHistoryEntry(..),
+EvalTrend(..),
 evaluate_case,
 summarize_suite,
 report_to_json,
 parse_report,
-write_report
+write_report,
+entry_to_jsonl_line,
+parse_history_jsonl,
+append_history_jsonl,
+compute_trend
 use Arvo.Ai
 use Json
 
@@ -243,6 +249,155 @@ fn write_report(files: Files, path: Text, report: EvalReport) : Result(Unit, Tex
   )
 end
 
+## Single historical eval run snapshot persisted to `.arvo/dossier/eval-history.jsonl`.
+struct EvalHistoryEntry
+  timestamp: Text
+  build_sha: Text
+  suite: Text
+  passed: Int
+  failed: Int
+  pass_rate: Float
+  total_micro_usd: Int
+  max_latency_ms: Int
+end
+
+## Trend comparison computed between the latest historical entry and its immediate predecessor.
+struct EvalTrend
+  entries_count: Int
+  latest_pass_rate: Float
+  pass_rate_delta: Float
+  latest_micro_usd: Int
+  cost_delta_micro_usd: Int
+  latest_max_latency_ms: Int
+  regressed?: Bool
+end
+
+## Encodes one `EvalHistoryEntry` as a compact single-line JSONL record.
+fn entry_to_jsonl_line(entry: EvalHistoryEntry) : Text
+  Json.Object({
+    "timestamp": Json.String(entry.timestamp),
+    "build_sha": Json.String(entry.build_sha),
+    "suite": Json.String(entry.suite),
+    "passed": Json.int(entry.passed),
+    "failed": Json.int(entry.failed),
+    "pass_rate": entry.pass_rate.to_json,
+    "total_micro_usd": Json.int(entry.total_micro_usd),
+    "max_latency_ms": Json.int(entry.max_latency_ms)
+  }).to_text
+end
+
+fn decode_history_line(line: Text) : Option(EvalHistoryEntry)
+  trimmed = line.trim
+  return None if trimmed.empty?
+  doc = case Json.parse(trimmed)
+    Ok(d): d
+    Error(_): return None
+  end
+  passed = doc.int_at("passed") or 0
+  failed = doc.int_at("failed") or 0
+  total = passed + failed
+  pass_rate = case doc.path("pass_rate")
+    Some(pr):
+      case Json.decode[Float](pr.to_text.bytes)
+        Ok(f): f
+        Error(_): if total == 0: 0.0 else: passed.to_float / total.to_float
+      end
+    None: if total == 0: 0.0 else: passed.to_float / total.to_float
+  end
+  Some(
+    EvalHistoryEntry(
+      timestamp: doc.text_at("timestamp") or "",
+      build_sha: doc.text_at("build_sha") or "",
+      suite: doc.text_at("suite") or "",
+      passed: passed,
+      failed: failed,
+      pass_rate: pass_rate,
+      total_micro_usd: doc.int_at("total_micro_usd") or 0,
+      max_latency_ms: doc.int_at("max_latency_ms") or 0
+    )
+  )
+end
+
+## Parses valid `EvalHistoryEntry` rows from `.arvo/dossier/eval-history.jsonl`.
+fn parse_history_jsonl(raw: Text) : List(EvalHistoryEntry)
+  raw.lines.filter_map(decode_history_line)
+end
+
+## Appends `entry` cleanly to `path` (creating `.arvo` / `.arvo/dossier` directories if needed).
+fn append_history_jsonl(files: Files, path: Text, entry: EvalHistoryEntry) : Result(Unit, Text)
+  try ensure_folder(files, ".arvo")
+  if path.starts_with?(".arvo/dossier/")
+    try ensure_folder(files, ".arvo/dossier")
+  end
+  existing = if files.read_only.exists?(path)
+    try files.read_only.read_text(path).map_error(
+      fn(e) "failed reading eval history '#{path}': #{e}" end
+    )
+  else
+    ""
+  end
+  line = entry_to_jsonl_line(entry)
+  next_text = if existing.empty?
+    "#{line}\n"
+  else if existing.ends_with?("\n")
+    "#{existing}#{line}\n"
+  else
+    "#{existing}\n#{line}\n"
+  end
+  files.write_text(path, next_text).map_error(
+    fn(e) "failed writing eval history '#{path}': #{e}" end
+  )
+end
+
+## Computes latest values and pass-rate / micro-USD deltas across historical entries.
+fn compute_trend(entries: List(EvalHistoryEntry)) : EvalTrend
+  if entries.empty?
+    return EvalTrend(
+      entries_count: 0,
+      latest_pass_rate: 0.0,
+      pass_rate_delta: 0.0,
+      latest_micro_usd: 0,
+      cost_delta_micro_usd: 0,
+      latest_max_latency_ms: 0,
+      regressed?: false
+    )
+  end
+  latest = entries.last or
+    EvalHistoryEntry(
+      timestamp: "",
+      build_sha: "",
+      suite: "",
+      passed: 0,
+      failed: 0,
+      pass_rate: 0.0,
+      total_micro_usd: 0,
+      max_latency_ms: 0
+    )
+  if entries.size == 1
+    return EvalTrend(
+      entries_count: 1,
+      latest_pass_rate: latest.pass_rate,
+      pass_rate_delta: 0.0,
+      latest_micro_usd: latest.total_micro_usd,
+      cost_delta_micro_usd: 0,
+      latest_max_latency_ms: latest.max_latency_ms,
+      regressed?: false
+    )
+  end
+  prev = entries.get(entries.size - 2) or latest
+  pr_delta = latest.pass_rate - prev.pass_rate
+  usd_delta = latest.total_micro_usd - prev.total_micro_usd
+  EvalTrend(
+    entries_count: entries.size,
+    latest_pass_rate: latest.pass_rate,
+    pass_rate_delta: pr_delta,
+    latest_micro_usd: latest.total_micro_usd,
+    cost_delta_micro_usd: usd_delta,
+    latest_max_latency_ms: latest.max_latency_ms,
+    regressed?: pr_delta < 0.0
+  )
+end
+
 test "Arvo.Testing.Eval asserts text, JSON schema, tool traces, budgets, and round-trips JSON report"
   c1 = EvalCase(
     id: "e1",
@@ -287,4 +442,36 @@ test "Arvo.Testing.Eval asserts text, JSON schema, tool traces, budgets, and rou
   end
   assert parse_report(raw) is Ok(parsed)
   assert parsed.total == 2 and parsed.passed == 1 and parsed.cases.size == 2
+
+  hist_path = ".arvo/dossier/eval-history.jsonl"
+  h1 = EvalHistoryEntry(
+    timestamp: "2026-11-28T10:00:00Z",
+    build_sha: "sha111",
+    suite: "smoke",
+    passed: 2,
+    failed: 0,
+    pass_rate: 1.0,
+    total_micro_usd: 40,
+    max_latency_ms: 120
+  )
+  h2 = EvalHistoryEntry(
+    timestamp: "2026-11-28T11:00:00Z",
+    build_sha: "sha222",
+    suite: "smoke",
+    passed: 1,
+    failed: 1,
+    pass_rate: 0.5,
+    total_micro_usd: 90,
+    max_latency_ms: 300
+  )
+  assert append_history_jsonl(files, hist_path, h1) == Ok(Unit)
+  assert append_history_jsonl(files, hist_path, h2) == Ok(Unit)
+  hist_raw = case files.read_text(hist_path)
+    Ok(t): t
+    Error(_): stop "missing eval history"
+  end
+  entries = parse_history_jsonl(hist_raw)
+  assert entries.size == 2
+  tr = compute_trend(entries)
+  assert tr.entries_count == 2 and tr.regressed? and tr.cost_delta_micro_usd == 50
 end

@@ -11,6 +11,7 @@ count_words,
 render_index_html,
 render_pr_summary,
 generate_dossier
+use Arvo.Testing.Eval
 use Command
 use Config
 use Control
@@ -542,7 +543,95 @@ fn render_eval_card(events: List(Dossier.VerifyEvent)) : Text
   end
 end
 
-fn render_scorecard_section(events: List(Dossier.VerifyEvent)) : Text
+fn round_pct(rate: Float) : Int
+  clamped = if rate < 0.0: 0.0 else if rate > 1.0: 1.0 else: rate
+  target = clamped * 100.0 + 0.5
+  var pct = 0
+  while pct < 100 and (pct + 1).to_float <= target
+    pct += 1
+  end
+  pct
+end
+
+fn render_eval_sparkline(entries: List(Eval.EvalHistoryEntry)) : Text
+  n = entries.size
+  var coords = []
+  var last_x = "120.0"
+  var last_y = "52.0"
+  var i = 0
+  while i < n
+    entry = entries.get(i) or
+      Eval.EvalHistoryEntry(
+        timestamp: "",
+        build_sha: "",
+        suite: "",
+        passed: 0,
+        failed: 0,
+        pass_rate: 0.0,
+        total_micro_usd: 0,
+        max_latency_ms: 0
+      )
+    rate = if entry.pass_rate < 0.0
+      0.0
+    else if entry.pass_rate > 1.0
+      1.0
+    else
+      entry.pass_rate
+    end
+    x_f = if n <= 1: 120.0 else: 8.0 + (i.to_float * 224.0 / (n - 1).to_float)
+    y_f = 52.0 - (rate * 44.0)
+    last_x = "#{x_f}"
+    last_y = "#{y_f}"
+    coords = coords.append("#{x_f},#{y_f}")
+    i += 1
+  end
+  "<svg viewBox=\"0 0 240 60\" width=\"240\" height=\"60\" role=\"img\" aria-label=\"AI eval pass rate sparkline\"><rect x=\"0\" y=\"0\" width=\"240\" height=\"60\" rx=\"6\" fill=\"#0b1120\" stroke=\"#1e293b\"/><polyline fill=\"none\" stroke=\"#38bdf8\" stroke-width=\"2\" points=\"#{coords
+    .join(" ")}\"/><circle cx=\"#{last_x}\" cy=\"#{last_y}\" r=\"3\" fill=\"#38bdf8\"/></svg>"
+end
+
+fn render_eval_ledger(entries: List(Eval.EvalHistoryEntry)) : Text
+  return "" if entries.empty?
+  trend = Eval.compute_trend(entries)
+  badge_cls = if trend.regressed?: "badge-fail" else: "badge-pass"
+  badge_lbl = if trend.regressed?: "REGRESSED" else: "STABLE"
+  latest_pct = round_pct(trend.latest_pass_rate)
+  delta_abs_pct = round_pct(
+    if trend.pass_rate_delta < 0.0: 0.0 - trend.pass_rate_delta else: trend.pass_rate_delta
+  )
+  delta_pct_str = if trend.pass_rate_delta < 0.0
+    "-#{delta_abs_pct}%"
+  else
+    "+#{delta_abs_pct}%"
+  end
+  cost_delta_str = if trend.cost_delta_micro_usd >= 0
+    "+#{trend.cost_delta_micro_usd} uUSD"
+  else
+    "#{trend.cost_delta_micro_usd} uUSD"
+  end
+  recent = if entries.size > 5: entries.drop(entries.size - 5) else: entries
+  var hist_rows = []
+  for h in recent.reverse
+    hpct = round_pct(h.pass_rate)
+    hist_rows = hist_rows.append(
+      "<tr><td><code>#{html_escape(h.timestamp)}</code></td><td><code>#{html_escape(
+        h.suite
+      )}</code></td><td>#{h.passed}/#{h.passed + h.failed} (#{hpct}%)</td><td>#{h
+        .total_micro_usd} uUSD</td><td>#{h.max_latency_ms} ms</td></tr>"
+    )
+  end
+  "<div class=\"attention-box\"><h3>AI Eval Trend &amp; Cost Ledger</h3><p><span class=\"pill #{badge_cls}\">#{badge_lbl}</span> Runs: <strong>#{trend
+    .entries_count}</strong> · Pass rate: <strong>#{latest_pct}%</strong> (delta #{delta_pct_str}) · Cost: <strong>#{trend
+    .latest_micro_usd} uUSD</strong> (#{cost_delta_str}) · Max latency: <strong>#{trend
+    .latest_max_latency_ms} ms</strong></p><div style=\"margin:8px 0\">#{render_eval_sparkline(
+    entries
+  )}</div><table><thead><tr><th>Timestamp</th><th>Suite</th><th>Pass</th><th>Cost</th><th>Latency</th></tr></thead><tbody>#{hist_rows
+    .join("")}</tbody></table></div>"
+end
+
+fn render_scorecard_section(
+  events: List(Dossier.VerifyEvent),
+  eval_history: List(Eval.EvalHistoryEntry)
+) : Text
   var rows = []
   for ev in events
     cls = if ev.status == "pass"
@@ -561,7 +650,8 @@ fn render_scorecard_section(events: List(Dossier.VerifyEvent)) : Text
     )
   end
   eval_box = render_eval_card(events)
-  "<section id=\"scorecard\" class=\"card\">\n  <h2>4. Adversarial &amp; Mutation Scorecard</h2>\n  #{eval_box}\n  <table><thead><tr><th>Phase</th><th>Status</th><th>Metrics</th><th>Duration</th><th>Detail</th></tr></thead><tbody>#{rows
+  ledger_box = render_eval_ledger(eval_history)
+  "<section id=\"scorecard\" class=\"card\">\n  <h2>4. Adversarial &amp; Mutation Scorecard</h2>\n  #{eval_box}\n  #{ledger_box}\n  <table><thead><tr><th>Phase</th><th>Status</th><th>Metrics</th><th>Duration</th><th>Detail</th></tr></thead><tbody>#{rows
     .join("")}</tbody></table>\n</section>"
 end
 
@@ -653,8 +743,8 @@ fn render_decisions_and_attention(
   )})</p>#{att_body}</div>\n</section>"
 end
 
-## Renders the complete self-contained static `.arvo/dossier/index.html` containing all 6 Spec Part 6.3 sections.
-fn render_index_html(
+## Renders the complete self-contained static `.arvo/dossier/index.html` containing all 6 Spec Part 6.3 sections plus optional AI eval history ledger.
+fn render_index_html_with_history(
   app_dir: Text,
   tier: Text,
   build_sha: Text,
@@ -664,7 +754,8 @@ fn render_index_html(
   e2e: E2eView,
   sc: StatechartView,
   routes: List(RouteEntry),
-  decisions: List(Dossier.DecisionRow)
+  decisions: List(Dossier.DecisionRow),
+  eval_history: List(Eval.EvalHistoryEntry)
 ) : Text
   verdict = compute_verdict(events)
   short_sha = short_sha_of(build_sha)
@@ -715,13 +806,41 @@ fn render_index_html(
   #{render_tamper_banner(events)}
   #{render_visual_strip(e2e, build_sha)}
   #{render_statecharts_section(sc)}
-  #{render_scorecard_section(events)}
+  #{render_scorecard_section(events, eval_history)}
   #{render_route_matrix(routes, cfg, events)}
   #{render_decisions_and_attention(verdict, events, decisions)}
   </main>
   </body>
   </html>
   """
+end
+
+## Renders the complete self-contained static `.arvo/dossier/index.html` containing all 6 Spec Part 6.3 sections.
+fn render_index_html(
+  app_dir: Text,
+  tier: Text,
+  build_sha: Text,
+  total_ms: Int,
+  cfg: Config.ArvoConfig,
+  events: List(Dossier.VerifyEvent),
+  e2e: E2eView,
+  sc: StatechartView,
+  routes: List(RouteEntry),
+  decisions: List(Dossier.DecisionRow)
+) : Text
+  render_index_html_with_history(
+    app_dir,
+    tier,
+    build_sha,
+    total_ms,
+    cfg,
+    events,
+    e2e,
+    sc,
+    routes,
+    decisions,
+    []
+  )
 end
 
 fn find_event(events: List(Dossier.VerifyEvent), phase: Text) : Option(Dossier.VerifyEvent)
@@ -910,8 +1029,12 @@ fn generate_dossier(
     Ok(raw): Dossier.parse_decisions_tsv(raw)
     Error(_): []
   end
+  eval_history = case rf.read_text(".arvo/dossier/eval-history.jsonl")
+    Ok(raw): Eval.parse_history_jsonl(raw)
+    Error(_): []
+  end
 
-  html = render_index_html(
+  html = render_index_html_with_history(
     app_dir,
     eff_tier,
     build_sha,
@@ -921,7 +1044,8 @@ fn generate_dossier(
     e2e,
     sc,
     routes,
-    decisions
+    decisions,
+    eval_history
   )
   pr_md = render_pr_summary(eff_tier, build_sha, total_ms, events, e2e, sc)
   embedded = e2e.shots.filter(fn(s) s.data_uri is Some(_) end).size
@@ -1362,4 +1486,35 @@ test "DossierHtml renders 6-section static HTML, embeds base64 PNGs, and keeps P
   assert f_mb.read_text(".arvo/dossier/index.html") is Ok(mb_html)
   assert mb_html.contains?("MoBrowse (zero-Chromium)")
   assert mb_html.contains?("AI Evals:") and mb_html.contains?("3 passed, 0 failed")
+
+  # Historical AI eval ledger & SVG sparkline inside scorecard
+  h1 = Eval.EvalHistoryEntry(
+    timestamp: "2026-11-28T10:00:00Z",
+    build_sha: "abc1234",
+    suite: "tests/evals",
+    passed: 2,
+    failed: 0,
+    pass_rate: 1.0,
+    total_micro_usd: 40,
+    max_latency_ms: 100
+  )
+  h2 = Eval.EvalHistoryEntry(
+    timestamp: "2026-11-28T11:00:00Z",
+    build_sha: "def5678",
+    suite: "tests/evals",
+    passed: 1,
+    failed: 1,
+    pass_rate: 0.5,
+    total_micro_usd: 65,
+    max_latency_ms: 210
+  )
+  f_hist = Files.in_memory({
+    ".arvo/dossier/eval-history.jsonl": "#{Eval.entry_to_jsonl_line(h1)}\n#{Eval.entry_to_jsonl_line(h2)}\n"
+  })
+  assert generate_dossier(".", "feature", cfg, f_hist, Some([ev_ai]), Some(25), git_cmd, Env.of({})) is
+    Ok(_)
+  assert f_hist.read_text(".arvo/dossier/index.html") is Ok(hist_html)
+  assert hist_html.contains?("AI Eval Trend &amp; Cost Ledger")
+  assert hist_html.contains?("<svg") and hist_html.contains?("<polyline")
+  assert hist_html.contains?("REGRESSED") and hist_html.contains?("+25 uUSD")
 end

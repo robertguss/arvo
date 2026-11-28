@@ -11,6 +11,7 @@ discover_eval_files,
 summary_to_json,
 evaluate_suite,
 run_eval_cmd
+use Arvo.Testing.Eval
 use Command
 use Config
 use Dossier
@@ -264,13 +265,38 @@ fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command) : E
   )
 end
 
+fn build_history_entry(summary: EvalSummary, clock: Clock) : Eval.EvalHistoryEntry
+  total = summary.passed + summary.failed
+  rate = if total <= 0: 0.0 else: summary.passed.to_float / total.to_float
+  (rep_suite, rep_sha, rep_usd, rep_lat) = case summary.report
+    Some(r):
+      (
+        r.text_at("suite") or summary.suite_path,
+        r.text_at("build_sha") or "",
+        r.int_at("total_micro_usd") or 0,
+        r.int_at("max_latency_ms") or 0
+      )
+    None: (summary.suite_path, "", 0, 0)
+  end
+  Eval.EvalHistoryEntry(
+    timestamp: clock.now.to_text,
+    build_sha: rep_sha,
+    suite: rep_suite,
+    passed: summary.passed,
+    failed: summary.failed,
+    pass_rate: rate,
+    total_micro_usd: rep_usd,
+    max_latency_ms: rep_lat
+  )
+end
+
 ## Runs `arvo eval` across discovered `.mo` eval files and prints text or JSON results.
 fn run_eval_cmd(
   app_dir: Text,
   args: EvalArgs,
   files: Files,
   cmd: Command,
-  _clock: Clock,
+  clock: Clock,
   console: Console
 ) : Int
   if args.help?
@@ -288,6 +314,12 @@ fn run_eval_cmd(
     end
     return 1
   end
+
+  _hist_res = Eval.append_history_jsonl(
+    files,
+    ".arvo/dossier/eval-history.jsonl",
+    build_history_entry(summary, clock)
+  )
 
   if args.json?
     console.print(summary_to_json(summary).to_text)
@@ -377,4 +409,10 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     cmd_app
   ).ok? ==
     true
+
+  hist_txt = case files.read_text(".arvo/dossier/eval-history.jsonl")
+    Ok(t): t
+    Error(_): stop "expected eval-history.jsonl"
+  end
+  assert Eval.parse_history_jsonl(hist_txt).size == 2
 end
