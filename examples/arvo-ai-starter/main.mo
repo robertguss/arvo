@@ -5,6 +5,7 @@ module Main
 use Api
 use Arvo.Ai
 use Arvo.Billing
+use Arvo.Modb.Threads
 use Arvo.WebTest
 use Http
 use Json
@@ -30,7 +31,9 @@ api
   post "/api/approvals/:world_id/reject" Routes.reject_world
   post "/api/threads" Routes.create_thread
   get "/api/threads/:thread_id/messages" Routes.list_thread_messages
+  get "/api/threads/:thread_id/stream" Routes.stream_thread
   post "/api/agent-runs" Routes.start_agent_run
+  post "/api/agent-runs/step" Routes.step_agent_worker
   get "/api/agent-runs/:run_id" Routes.get_agent_run
 
   status Routes.Forbidden(_) = 403
@@ -249,4 +252,99 @@ test "Arvo AI Starter serves SEO SSR shells, metrics, Stripe webhooks, RAG, and 
 
   get_run_res = WebTest.get(guest, app, "/api/agent-runs/#{rid}").1
   assert get_run_res.status == 200 and get_run_res.text.contains?("\"checkpoints\":[")
+
+  # 5. Stream persisted thread with ai.citations & Last-Event-ID resume, chat messages+citations, and live agent worker step_once
+  kb_hits = case Kb.search_governed(files.read_only, Routes.kb_db_path, Kb.rag_config(8), "Arvo", None, false)
+    Ok(hs): hs
+    Error(_): []
+  end
+  cites = Threads.citations_from_rag_hits(kb_hits.take(1))
+  assert cites.size == 1
+  msg_chat_req = Api.post("/api/ai/chat").with_bytes(
+    Json.Object({
+      "customer_id": Json.String("cus_ada"),
+      "messages": Json.Array([
+        Json.Object({"role": Json.String("user"), "content": Json.String("Arvo")})
+      ])
+    }).to_text.bytes,
+    "application/json"
+  )
+  net_chat_2 = Network.fake_scripted([
+    (
+      "POST",
+      "https://api.openai.com/v1/chat/completions",
+      [
+        Network.Respond(
+          response: Http.Response(
+            status: 200,
+            headers: [],
+            body: "{\"id\":\"cmpl_2\",\"model\":\"gpt-5-mini\",\"choices\":[{\"message\":{\"content\":\"Grounded deploy answer.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}".bytes
+          )
+        )
+      ]
+    )
+  ]).allow_hosts(["api.openai.com"])
+  assert Routes.post_chat(msg_chat_req, files, clock, env, net_chat_2) is Ok(msg_chat_res)
+  assert msg_chat_res.status == 200 and msg_chat_res.text.contains?("Public Guide")
+  assert Threads.append_message(
+    files,
+    Routes.thread_db_path,
+    rng,
+    clock,
+    tid,
+    "user",
+    "Explain single-binary deploy",
+    [],
+    [],
+    Ai.zero_usage()
+  ) is
+    Ok(_)
+  assert Threads.append_message(
+    files,
+    Routes.thread_db_path,
+    rng,
+    clock,
+    tid,
+    "assistant",
+    "Use arvo deploy --blue-green.",
+    cites,
+    [],
+    Ai.Usage(input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, estimated_micro_usd: 15)
+  ) is
+    Ok(_)
+
+  sse_full = WebTest.get(guest, app, "/api/threads/#{tid}/stream").1
+  assert sse_full.status == 200
+  assert sse_full.text.contains?("event: ai.citations") and sse_full.text.contains?("Public Guide")
+  sse_resumed = Routes.stream_thread(
+    Api.get("/api/threads/#{tid}/stream").with_header("Last-Event-ID", "evt_1"),
+    files.read_only,
+    tid
+  )
+  assert sse_resumed is Ok(r_sse) and not r_sse.text.contains?("id: evt_1") and
+    r_sse.text.contains?("event: ai.citations")
+
+  net_worker = Network.fake_scripted([
+    (
+      "POST",
+      "https://api.openai.com/v1/chat/completions",
+      [
+        Network.Respond(
+          response: Http.Response(
+            status: 200,
+            headers: [],
+            body: "{\"id\":\"cmpl_w\",\"model\":\"gpt-5-mini\",\"choices\":[{\"message\":{\"content\":\"Release verified.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":14,\"completion_tokens\":6,\"total_tokens\":20}}".bytes
+          )
+        )
+      ]
+    )
+  ]).allow_hosts(["api.openai.com"])
+  assert Routes.step_agent_worker(
+    Api.post("/api/agent-runs/step"),
+    files,
+    clock,
+    env,
+    net_worker
+  ) is
+    Ok(step_res) and step_res.status == 200 and step_res.text.contains?("Release verified.")
 end

@@ -3,6 +3,7 @@
 ## restarts, budget caps, and `Modb.World` human approval pauses.
 module Arvo.Modb.AgentRuns
 expose CheckpointRow(..),
+StepOutcome(..),
 runs_table,
 checkpoints_table,
 create_run,
@@ -11,15 +12,26 @@ list_checkpoints,
 list_runs_by_status,
 record_step,
 resume_with_tools,
-cancel_or_fail_run
+cancel_or_fail_run,
+step_once
 use Arvo.AgentRun
 use Arvo.Ai
 use Arvo.Id
 use Arvo.Modb.Jobs
+use Http
 use Json
 use Modb
 use Modb.Errors
 use Modb.Table
+
+## Outcome of claiming and executing one queued `agent.step` job via `step_once`.
+struct StepOutcome
+  run: AgentRun.AgentRunRecord
+  checkpoint: AgentRun.AgentCheckpoint
+  reply: Option(Text)
+  staged_calls: List(AgentRun.PendingToolCall)
+  job_id: Text
+end
 
 ## Stored checkpoint row in `_arvo_agent_checkpoints` ordered by `(run_id, seq)`.
 struct CheckpointRow
@@ -379,6 +391,128 @@ fn cancel_or_fail_run(
   )
 end
 
+## Claims the next queued `agent.step` job, executes one LLM turn via `Ai.step_agent`
+## outside any MoDB lock, persists its checkpoint, and marks human-approval pauses cleanly.
+fn step_once(
+  files: Files,
+  db_path: Text,
+  clock: Clock,
+  ai_cfg: Ai.AiConfig,
+  tools: List(Ai.ToolSpec),
+  approval_required_tools: List(Text),
+  net: Network
+) : Result(Option(StepOutcome), Text)
+  job = case try Jobs.claim_next(files, db_path, clock, [step_job_name()])
+    .map_error(fn(e) e.to_text end)
+    Some(j): j
+    None: return Ok(None)
+  end
+
+  payload = case Json.parse(job.payload_json)
+    Ok(p): p
+    Error(e):
+      _f = Jobs.fail_or_retry(files, db_path, clock, job.id, job.attempts, "invalid payload: #{e}")
+      return Error("agent.step job missing valid payload: #{e}")
+  end
+  run_id = case payload.text_at("run_id")
+    Some(rid) if not rid.trim.empty?: rid.trim
+    Some(_) | None:
+      _f = Jobs.fail_or_retry(files, db_path, clock, job.id, job.attempts, "missing run_id")
+      return Error("agent.step job missing run_id")
+  end
+
+  run = case try get_run(files.read_only, db_path, run_id)
+    Some(r): r
+    None:
+      _f = Jobs.fail_or_retry(files, db_path, clock, job.id, job.attempts, "agent run #{run_id} not found")
+      return Error("agent run #{run_id} not found")
+  end
+
+  case AgentRun.check_step_allowed(run)
+    Ok(_): Unit
+    Error(reason):
+      _f = Jobs.complete(files, db_path, clock, job.id, job.attempts)
+      return Error(reason)
+  end
+
+  st = case AgentRun.decode_agent_state(run)
+    Ok(s): s
+    Error(err):
+      _fr = cancel_or_fail_run(files, db_path, clock, run_id, true, err)
+      _f = Jobs.complete(files, db_path, clock, job.id, job.attempts)
+      return Error(err)
+  end
+
+  case Ai.step_agent(ai_cfg, st, tools, net)
+    Error(ai_err):
+      msg = Ai.to_text(ai_err)
+      if ai_err is Ai.HttpFailed(status: _, message: _)
+        _fr = Jobs.fail_or_retry(files, db_path, clock, job.id, job.attempts, msg)
+      else
+        _rf = cancel_or_fail_run(files, db_path, clock, run_id, true, msg)
+        _jc = Jobs.complete(files, db_path, clock, job.id, job.attempts)
+      end
+      Error(msg)
+    Ok(Ai.AgentDone(reply: reply_txt, state: next_st, usage: _)):
+      (updated, ckpt) = case record_step(files, db_path, clock, run_id, next_st, [], false)
+        Ok(p): p
+        Error(err):
+          _fr = Jobs.fail_or_retry(files, db_path, clock, job.id, job.attempts, err)
+          return Error(err)
+      end
+      _jc = try Jobs.complete(files, db_path, clock, job.id, job.attempts)
+        .map_error(fn(e) e.to_text end)
+      Ok(
+        Some(
+          StepOutcome(
+            run: updated,
+            checkpoint: ckpt,
+            reply: Some(reply_txt),
+            staged_calls: [],
+            job_id: job.id
+          )
+        )
+      )
+    Ok(Ai.AgentNeedsTools(calls: calls, state: next_st)):
+      pending = calls.map(fn(tc)
+        AgentRun.PendingToolCall(
+          call_id: tc.id,
+          tool_name: tc.name,
+          arguments_json: tc.arguments.to_text,
+          world_id: None
+        )
+      end)
+      needs_approval? = calls.any?(fn(tc) approval_required_tools.contains?(tc.name) end)
+      (updated, ckpt) = case record_step(
+        files,
+        db_path,
+        clock,
+        run_id,
+        next_st,
+        pending,
+        needs_approval?
+      )
+        Ok(p): p
+        Error(err):
+          _fr = Jobs.fail_or_retry(files, db_path, clock, job.id, job.attempts, err)
+          return Error(err)
+      end
+      _jc = try Jobs.complete(files, db_path, clock, job.id, job.attempts)
+        .map_error(fn(e) e.to_text end)
+      Ok(
+        Some(
+          StepOutcome(
+            run: updated,
+            checkpoint: ckpt,
+            reply: None,
+            staged_calls: pending,
+            job_id: job.id
+          )
+        )
+      )
+  end
+end
+
 test "Arvo.Modb.AgentRuns persists checkpoints, pauses for approval, enqueues atomic Jobs, and resumes cleanly"
   files = Files.in_memory({})
   rf = files.read_only
@@ -495,4 +629,77 @@ test "Arvo.Modb.AgentRuns persists checkpoints, pauses for approval, enqueues at
   end
   assert ckpts.map(fn(c) c.seq end) == [0, 1, 2, 3]
   assert ckpts.map(fn(c) c.checkpoint.kind end) == ["created", "approval_wait", "tools_resolved", "completed"]
+end
+
+test "Arvo.Modb.AgentRuns.step_once drives Jobs -> Ai.step_agent -> waiting_approval -> resume -> completed"
+  files = Files.in_memory({})
+  db = "worker_runs.modb"
+  rng = SecureRandom.seeded(101)
+  t0 = Time.parse("2026-11-28T15:00:00Z") or stop "t0"
+  c0 = Clock.fixed(t0)
+  ai_cfg = Ai.default_config(Ai.OpenAi(api_key: "sk-worker-test", base_url: None), "gpt-5-mini")
+
+  assert step_once(files, db, c0, ai_cfg, [], [], Network.fake({})) == Ok(None)
+
+  r0 = case create_run(
+    files,
+    db,
+    rng,
+    c0,
+    "thr_w",
+    "usr_ada",
+    "Publish checklist",
+    [Ai.user_msg("Publish checklist")],
+    4,
+    None,
+    true
+  )
+    Ok(r): r
+    Error(_): stop "create worker run"
+  end
+
+  tool_body = "{\"id\":\"cmpl_t\",\"model\":\"gpt-5-mini\",\"choices\":[{\"message\":{\"content\":\"\",\"tool_calls\":[{\"id\":\"tc_pub\",\"type\":\"function\",\"function\":{\"name\":\"kb.publish_note\",\"arguments\":\"{\\\"slug\\\":\\\"deploy\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":6,\"total_tokens\":16}}"
+  done_body = "{\"id\":\"cmpl_d\",\"model\":\"gpt-5-mini\",\"choices\":[{\"message\":{\"content\":\"Published deploy note cleanly.\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":18,\"completion_tokens\":8,\"total_tokens\":26}}"
+  net = Network.fake_scripted([
+    (
+      "POST",
+      "https://api.openai.com/v1/chat/completions",
+      [
+        Network.Respond(response: Http.Response(status: 200, headers: [], body: tool_body.bytes)),
+        Network.Respond(response: Http.Response(status: 200, headers: [], body: done_body.bytes))
+      ]
+    )
+  ]).allow_hosts(["api.openai.com"])
+
+  tools = [
+    Ai.ToolSpec(
+      name: "kb.publish_note",
+      description: "Publish a note",
+      input_schema: Json.Object({"type": Json.String("object")})
+    )
+  ]
+  step1 = case step_once(files, db, Clock.fixed(t0 + 1.seconds), ai_cfg, tools, ["kb.publish_note"], net)
+    Ok(Some(out)): out
+    Ok(None) | Error(_): stop "expected step 1 outcome"
+  end
+  assert step1.run.status == "waiting_approval" and step1.staged_calls.size == 1 and step1.reply == None
+
+  assert resume_with_tools(
+    files,
+    db,
+    rng,
+    Clock.fixed(t0 + 2.seconds),
+    r0.run_id,
+    [("tc_pub", "{\"approved\":true}")],
+    Some("admin@example.com"),
+    true
+  ) is
+    Ok(_)
+
+  step2 = case step_once(files, db, Clock.fixed(t0 + 3.seconds), ai_cfg, tools, ["kb.publish_note"], net)
+    Ok(Some(out)): out
+    Ok(None) | Error(_): stop "expected step 2 outcome"
+  end
+  assert step2.run.status == "completed" and step2.reply == Some("Published deploy note cleanly.")
+  assert step_once(files, db, Clock.fixed(t0 + 4.seconds), ai_cfg, tools, [], net) == Ok(None)
 end

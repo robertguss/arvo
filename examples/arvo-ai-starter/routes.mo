@@ -26,19 +26,24 @@ approve_world,
 reject_world,
 create_thread,
 list_thread_messages,
+stream_thread,
 start_agent_run,
+step_agent_worker,
 get_agent_run
 use Api
 use Arvo.Ai
 use Arvo.Inertia
+use Arvo.Live
 use Arvo.Metrics
 use Arvo.Modb.AgentRuns
 use Arvo.Modb.Threads
 use Arvo.Policy
 use Arvo.Seo
+use Arvo.Sse
 use BillingOps
 use Json
 use Kb
+use ThreadStream
 
 kb_db_path = "kb.modb"
 billing_db_path = "billing.modb"
@@ -294,7 +299,30 @@ fn post_webhook(
   )
 end
 
-## Policy-gated AI chat endpoint verifying subscription entitlement, metered token quota, and calling `Arvo.Ai`.
+fn extract_chat_request(raw_body: Text) : Result((Text, Text), AppError)
+  doc = try Json.parse(raw_body)
+    .map_error(fn(e) BadInput(reason: "invalid chat input: #{e}") end)
+  cid = (doc.text_at("customer_id") or "cus_ada").trim
+  prompt0 = (doc.text_at("prompt") or "").trim
+  var prompt = prompt0
+  if prompt.empty? and doc.path("messages") is Some(Json.Array(msgs))
+    for m in msgs.reverse
+      role = (m.text_at("role") or "").trim
+      txt = (m.text_at("content") or "").trim
+      if role == "user" and not txt.empty?
+        prompt = txt
+        break
+      end
+    end
+  end
+  if cid.empty? or prompt.empty?
+    return Error(BadInput(reason: "customer_id and prompt are required"))
+  end
+  Ok((cid, prompt))
+end
+
+## Policy-gated AI chat endpoint verifying subscription entitlement, metered token quota, calling `Arvo.Ai`,
+## and returning governed RAG citations when indexed knowledge matches `prompt`.
 fn post_chat(
   req: Api.Request,
   files: Files,
@@ -303,12 +331,8 @@ fn post_chat(
   net: Network
 ) : Result(Api.Response, AppError)
   raw_body = req.text or "{}"
-  inp = try Json.decode[ChatInput](raw_body.bytes)
-    .map_error(fn(e) BadInput(reason: "invalid chat input: #{e.to_text}") end)
-  if inp.customer_id.trim.empty? or inp.prompt.trim.empty?
-    return Error(BadInput(reason: "customer_id and prompt are required"))
-  end
-  dec = try BillingOps.authorize_ai_request(files.read_only, billing_db_path, inp.customer_id, 50)
+  (customer_id, prompt) = try extract_chat_request(raw_body)
+  dec = try BillingOps.authorize_ai_request(files.read_only, billing_db_path, customer_id, 50)
     .map_error(fn(e) ServerFailed(reason: e) end)
   if Policy.to_http_response(dec) is Some(res403)
     return Ok(res403)
@@ -316,7 +340,7 @@ fn post_chat(
 
   api_key = env.get("OPENAI_API_KEY") or "sk-starter-test"
   ai_cfg = Ai.default_config(Ai.OpenAi(api_key: api_key, base_url: None), "gpt-5-mini")
-  reply = try Ai.chat(ai_cfg, [Ai.user_msg(inp.prompt)], [], net)
+  reply = try Ai.chat(ai_cfg, [Ai.user_msg(prompt)], [], net)
     .map_error(fn(e) ServerFailed(reason: Ai.to_text(e)) end)
   used_tokens = reply.usage.input_tokens + reply.usage.output_tokens
   consume_amt = if used_tokens > 0: used_tokens else: 1
@@ -324,17 +348,30 @@ fn post_chat(
     files,
     billing_db_path,
     clock,
-    inp.customer_id,
+    customer_id,
     5000,
     consume_amt
   ).map_error(fn(e) ServerFailed(reason: e) end)
-  out = ChatOutput(
-    reply: reply.text,
-    model: ai_cfg.model,
-    total_tokens: used_tokens,
-    quota_remaining: rem
+  citations = if files.read_only.exists?(kb_db_path)
+    case Kb.search_governed(files.read_only, kb_db_path, Kb.rag_config(8), prompt, None, false)
+      Ok(hits): Threads.citations_from_rag_hits(hits)
+      Error(_): []
+    end
+  else
+    []
+  end
+  Ok(
+    Api.encoded_json_response(
+      200,
+      Json.Object({
+        "reply": Json.String(reply.text),
+        "model": Json.String(ai_cfg.model),
+        "total_tokens": Json.int(used_tokens),
+        "quota_remaining": Json.int(rem),
+        "citations": citations.to_json
+      })
+    )
   )
-  Ok(Api.encoded_json_response(200, out.to_json))
 end
 
 ## Governed hybrid KB search endpoint (`ReadFiles` only).
@@ -410,6 +447,14 @@ fn list_thread_messages(_req: Api.Request, rf: ReadFiles, thread_id: Text) : Res
   )
 end
 
+## Streams persisted messages + grounded RAG citations for `thread_id` as SSE with `Last-Event-ID` resume (`ReadFiles` only).
+fn stream_thread(req: Api.Request, rf: ReadFiles, thread_id: Text) : Result(Api.Response, AppError)
+  msgs = try Threads.list_messages(rf, thread_db_path, thread_id, 100)
+    .map_error(fn(e) ServerFailed(reason: e) end)
+  ThreadStream.render_thread_stream(msgs.to_json, Sse.last_event_id(req))
+    .map_error(fn(e) ServerFailed(reason: e) end)
+end
+
 ## Starts a checkpointed `Arvo.Modb.AgentRuns` execution with an atomic `agent.step` job.
 fn start_agent_run(req: Api.Request, files: Files, rng: SecureRandom, clock: Clock) : Result(
   Api.Response,
@@ -439,6 +484,42 @@ fn start_agent_run(req: Api.Request, files: Files, rng: SecureRandom, clock: Clo
     true
   ).map_error(fn(e) ServerFailed(reason: e) end)
   Ok(Api.encoded_json_response(201, run.to_json))
+end
+
+## Claims and executes one queued `agent.step` job via `AgentRuns.step_once`, broadcasting progress over `Arvo.Live`.
+fn step_agent_worker(
+  _req: Api.Request,
+  files: Files,
+  clock: Clock,
+  env: Env,
+  net: Network
+) : Result(Api.Response, AppError)
+  api_key = env.get("OPENAI_API_KEY") or "sk-starter-test"
+  ai_cfg = Ai.default_config(Ai.OpenAi(api_key: api_key, base_url: None), "gpt-5-mini")
+  tools = [
+    Ai.ToolSpec(
+      name: "kb.publish_note",
+      description: "Stage or publish a KB note",
+      input_schema: Json.Object({"type": Json.String("object")})
+    )
+  ]
+  case try AgentRuns.step_once(
+    files,
+    agent_db_path,
+    clock,
+    ai_cfg,
+    tools,
+    ["kb.publish_note"],
+    net
+  ).map_error(fn(e) ServerFailed(reason: e) end)
+    None: Ok(Api.encoded_json_response(200, Json.Object({"stepped": Json.Boolean(false)})))
+    Some(outcome):
+      res = Api.encoded_json_response(
+        200,
+        Json.Object({"stepped": Json.Boolean(true), "outcome": outcome.to_json})
+      )
+      Ok(Live.publish(res, "agent-runs", "agent.step", outcome.run.to_json))
+  end
 end
 
 ## Inspects one durable `AgentRunRecord` and its checkpoint history (`ReadFiles` only).
