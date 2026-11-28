@@ -11,9 +11,12 @@ require_role,
 require_sudo,
 require_mfa,
 owner_or_role,
+require_entitlement,
+require_quota,
 to_http_response
 use Api
 use Arvo.ApiTokens
+use Arvo.Billing
 use Arvo.Orgs
 use Arvo.Session
 use Json
@@ -173,6 +176,68 @@ fn owner_or_role(
   end
 end
 
+## Requires an active or trialing subscription carrying `feature` (fail-closed otherwise).
+fn require_entitlement(sub: Billing.BillingSubscription, feature: Text) : Decision
+  examples
+    require_entitlement(
+      Billing.BillingSubscription(
+        customer_id: "cus_1",
+        subscription_id: "sub_1",
+        plan_id: "pro",
+        status: "active",
+        current_period_end: 1800000000,
+        features: ["ai.chat"],
+        quotas: {}
+      ),
+      "ai.chat"
+    ) ==
+      Allow
+    require_entitlement(
+      Billing.BillingSubscription(
+        customer_id: "cus_1",
+        subscription_id: "sub_1",
+        plan_id: "pro",
+        status: "canceled",
+        current_period_end: 1800000000,
+        features: ["ai.chat"],
+        quotas: {}
+      ),
+      "ai.chat"
+    ) ==
+      Deny(reason: "entitlement_required:ai.chat")
+  end
+
+  promise "missing or inactive entitlement always denies"
+    not Billing.has_entitlement?(sub, feature) implies not allowed?(result)
+  end
+
+  clean = feature.trim
+  if Billing.has_entitlement?(sub, clean)
+    Allow
+  else
+    Deny(reason: "entitlement_required:#{clean}")
+  end
+end
+
+## Requires `(used + requested) <= limit` for non-negative metered `metric` values (fail-closed otherwise).
+fn require_quota(metric: Text, limit: Int, used: Int, requested: Int) : Decision
+  examples
+    require_quota("tokens", 100, 80, 20) == Allow
+    require_quota("tokens", 100, 80, 21) == Deny(reason: "quota_exceeded:tokens")
+    require_quota("tokens", 100, -1, 1) == Deny(reason: "quota_exceeded:tokens")
+  end
+
+  promise "exceeding quota or invalid negative counters always deny"
+    Billing.exceeds_quota?(limit, used, requested) implies not allowed?(result)
+  end
+
+  if Billing.exceeds_quota?(limit, used, requested)
+    Deny(reason: "quota_exceeded:#{metric.trim}")
+  else
+    Allow
+  end
+end
+
 ## Maps `Deny(reason)` to an HTTP `403 Forbidden` JSON response (`None` when `Allow`).
 fn to_http_response(d: Decision) : Option(Api.Response)
   case d
@@ -207,4 +272,26 @@ test "Policy combinators fail closed, compose scopes/roles/sudo/mfa, and render 
   res403 = to_http_response(denied) or stop "403"
   assert res403.status == 403 and res403.text.contains?("insufficient_role:admin")
   assert to_http_response(Allow) == None
+
+  pro_sub = Billing.BillingSubscription(
+    customer_id: "cus_1",
+    subscription_id: "sub_1",
+    plan_id: "pro",
+    status: "active",
+    current_period_end: 1800000000,
+    features: ["ai.chat", "rag.search"],
+    quotas: {"tokens": 1000}
+  )
+  assert all_of([
+    require_authenticated(true),
+    require_entitlement(pro_sub, "ai.chat"),
+    require_quota("tokens", 1000, 400, 100)
+  ]) ==
+    Allow
+  assert all_of([
+    require_authenticated(true),
+    require_entitlement(pro_sub, "enterprise.sso")
+  ]) ==
+    Deny(reason: "entitlement_required:enterprise.sso")
+  assert require_quota("tokens", 1000, 950, 51) == Deny(reason: "quota_exceeded:tokens")
 end

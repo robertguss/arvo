@@ -71,6 +71,7 @@ struct DeployRunArgs
   skip_frontend?: Bool
   no_mo_upload?: Bool
   bootstrap_env?: Bool
+  blue_green?: Bool
   rollback?: Bool
   status?: Bool
   logs?: Bool
@@ -109,6 +110,7 @@ struct DeployPlan
   health_checks: List(Text)
   upload_mo?: Bool
   bootstrap_env?: Bool
+  blue_green?: Bool
   script: Text
 end
 
@@ -154,6 +156,7 @@ fn deploy_usage() : Text
       --skip-frontend   Forwarded to `arvo build`
       --no-mo-upload    Keep existing `~/.local/bin/mo` on target VM
       --bootstrap-env   Generate `/etc/<service>/<service>.env` (chmod 0600) with CSPRNG key if missing
+      --blue-green      Pre-flight staged release on standby port PORT+1 before stopping live traffic
       --rollback        Roll back active release to `~/<service>.prev` preserving data/
       --status          Inspect remote systemd status, revision, and health probes
       --logs            Show last 60 lines of `journalctl -u <service>`
@@ -334,6 +337,7 @@ fn parse_deploy_args(rest: List(Text)) : Result(DeployArgs, Text)
   var skip_frontend? = false
   var no_mo_upload? = false
   var bootstrap_env? = false
+  var blue_green? = false
   var rollback? = false
   var status? = false
   var logs? = false
@@ -355,6 +359,7 @@ fn parse_deploy_args(rest: List(Text)) : Result(DeployArgs, Text)
             skip_frontend?: skip_frontend?,
             no_mo_upload?: no_mo_upload?,
             bootstrap_env?: bootstrap_env?,
+            blue_green?: blue_green?,
             rollback?: rollback?,
             status?: status?,
             logs?: logs?,
@@ -374,6 +379,8 @@ fn parse_deploy_args(rest: List(Text)) : Result(DeployArgs, Text)
       no_mo_upload? = true
     else if a == "--bootstrap-env"
       bootstrap_env? = true
+    else if a == "--blue-green"
+      blue_green? = true
     else if a == "--rollback"
       rollback? = true
     else if a == "--status"
@@ -425,6 +432,7 @@ fn parse_deploy_args(rest: List(Text)) : Result(DeployArgs, Text)
         skip_frontend?: skip_frontend?,
         no_mo_upload?: no_mo_upload?,
         bootstrap_env?: bootstrap_env?,
+        blue_green?: blue_green?,
         rollback?: rollback?,
         status?: status?,
         logs?: logs?,
@@ -1139,6 +1147,61 @@ fn build_deploy_script(
   )
 
   bootstrap_val = if plan.bootstrap_env?: "1" else: "0"
+  first_bg_probe = probes.first or HealthProbe(method: "GET", path: "/health", expected_status: 200)
+  bg_probe_lines = if probes.empty?
+    "curl -fsS -o /dev/null \"http://127.0.0.1:${STANDBY_PORT}/\" || curl -fsS -o /dev/null \"http://127.0.0.1:${STANDBY_PORT}/health\""
+  else
+    probes.map(fn(p)
+      "code=\"$(curl -s -o /dev/null -w '%{http_code}' -X #{p.method} \"http://127.0.0.1:${STANDBY_PORT}#{p
+        .path}\" || true)\"; [ \"$code\" = \"#{p.expected_status}\" ] || return 1"
+    end).join("\n      ")
+  end
+  standby_preflight = if not plan.blue_green?
+    "# standard stop-and-swap deploy (--blue-green not set)"
+  else
+    """
+    STANDBY_PORT=$((PORT + 1))
+    STANDBY_PID=""
+    cleanup_standby() {
+      if [ -n "$STANDBY_PID" ] && kill -0 "$STANDBY_PID" 2>/dev/null; then
+        kill "$STANDBY_PID" 2>/dev/null || true
+        wait "$STANDBY_PID" 2>/dev/null || true
+      fi
+    }
+    trap cleanup_standby EXIT
+    set -a
+    # shellcheck disable=SC1090
+    . "$ENV_FILE"
+    set +a
+    (
+      cd "$NEXT"
+      ARVO_BLUE_GREEN_STANDBY=1 exec "$HOME/.local/bin/mo" run "$NEXT/$ENTRY" -- --bind 127.0.0.1 --port "$STANDBY_PORT"
+    ) >/tmp/${SERVICE}-standby.log 2>&1 &
+    STANDBY_PID=$!
+    standby_ok=0
+    for _ in $(seq 30); do
+      code="$(curl -s -o /dev/null -w '%{http_code}' -X #{first_bg_probe.method} "http://127.0.0.1:${STANDBY_PORT}#{first_bg_probe
+      .path}" || true)"
+      if [ "$code" = "#{first_bg_probe.expected_status}" ]; then
+        standby_ok=1
+        break
+      fi
+      sleep 0.5
+    done
+    check_bg_probes() {
+      [ "$standby_ok" = "1" ] || return 1
+      #{bg_probe_lines}
+    }
+    if ! check_bg_probes; then
+      printf 'Blue-green standby check failed on port %s; leaving live service untouched.\\n' "$STANDBY_PORT" >&2
+      cat /tmp/${SERVICE}-standby.log >&2 || true
+      exit 1
+    fi
+    cleanup_standby
+    STANDBY_PID=""
+    trap - EXIT
+    """
+  end
 
   """
   set -euo pipefail
@@ -1200,6 +1263,7 @@ fn build_deploy_script(
   fi
 
   "$HOME/.local/bin/mo" check "$NEXT/$ENTRY"
+  #{standby_preflight}
 
   if systemctl is-active --quiet "${SERVICE}.service" 2>/dev/null; then
     sudo systemctl stop "${SERVICE}.service"
@@ -1446,6 +1510,7 @@ fn run_deploy(app_dir: Text, dargs: DeployArgs, app_files: Files, console: Conso
         health_checks: cfg.deploy.health_checks,
         upload_mo?: not ra.no_mo_upload?,
         bootstrap_env?: ra.bootstrap_env?,
+        blue_green?: ra.blue_green?,
         script: ""
       )
       bargs = BuildArgs(
@@ -1474,6 +1539,7 @@ fn run_deploy(app_dir: Text, dargs: DeployArgs, app_files: Files, console: Conso
         health_checks: cfg.deploy.health_checks,
         upload_mo?: not ra.no_mo_upload?,
         bootstrap_env?: ra.bootstrap_env?,
+        blue_green?: ra.blue_green?,
         script: script
       )
       if ra.dry_run?
@@ -1572,4 +1638,12 @@ test "DeployCmd parses path deps, rewrites vendor mo.toml, scaffolds systemd, an
   assert dep_script.contains?("sudo systemctl stop")
   assert dep_script.contains?("openssl rand -hex 32")
   assert dep_script.contains?("Health check failed; rolling back.")
+
+  assert parse_deploy_args(["--blue-green", "--emit-script"]) is Ok(bg_emit)
+  c_bg = Console.fake()
+  assert run_deploy(".", bg_emit, files, c_bg) == 0
+  bg_script = c_bg.printed.first or ""
+  assert bg_script.contains?("STANDBY_PORT=$((PORT + 1))")
+  assert bg_script.contains?("ARVO_BLUE_GREEN_STANDBY=1")
+  assert bg_script.contains?("Blue-green standby check failed")
 end
