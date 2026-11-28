@@ -1,0 +1,8 @@
+[package]
+name = "arvo-ai-starter"
+version = "0.3.0"
+
+[dependencies]
+arvo = { path = "../.." }
+arvo-modb = { path = "../../packages/arvo-modb" }
+modb = { path = "../../../modb" }

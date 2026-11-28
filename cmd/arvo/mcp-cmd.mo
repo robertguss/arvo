@@ -302,12 +302,13 @@ fn call_doctor(
   end
 end
 
-fn call_eval(args: Json, files: Files, cmd: Command) : (Bool, Text, Json)
+fn call_eval(app_dir: Text, args: Json, files: Files, cmd: Command) : (Bool, Text, Json)
   suite_opt = case args.text_at("suite")
     Some(s) if not s.trim.empty?: Some(s.trim)
     Some(_) | None: None
   end
   summary = EvalCmd.evaluate_suite(
+    app_dir,
     EvalCmd.EvalArgs(suite: suite_opt, json?: true, help?: false),
     files,
     cmd
@@ -506,7 +507,7 @@ fn handle_stdio_line(
       else if tool_name == "arvo.doctor"
         call_doctor(app_dir, tool_args, files, cmd, env)
       else if tool_name == "arvo.eval"
-        call_eval(tool_args, files, cmd)
+        call_eval(app_dir, tool_args, files, cmd)
       else
         (false, "unknown tool '#{tool_name}'", Json.Object({}))
       end

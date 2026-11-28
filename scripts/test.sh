@@ -108,7 +108,7 @@ pathlib.Path("'"$REPLAY_REL"'/noreq.json").write_text(json.dumps(b))
   "$MO" test "$REPLAY_REL/noreq/replay-regression.mo"
 )
 
-echo "==> Running all 14 --strength intent suites (must score 1.0 with 0 survived)"
+echo "==> Running all 16 --strength intent suites (must score 1.0 with 0 survived)"
 check_strength_suite() {
   local sdir="$1"
   local target="$2"
@@ -123,7 +123,7 @@ check_strength_suite() {
   ' > /dev/null
 }
 
-for mod in session csrf auth inertia changeset keyring rate-limit totp policy; do
+for mod in session csrf auth inertia changeset keyring rate-limit totp policy ai billing; do
   dir_mod="${mod//-/_}"
   check_strength_suite "$ROOT/strength/arvo_${dir_mod}" "$ROOT/lib/arvo/${mod}.mo"
 done
@@ -155,6 +155,16 @@ run_modb_suite() {
     cd "$app_parent"
     "$MO" run "$arvo_root/cmd/arvo/main.mo" feature --app "$app_base/examples/arvo-modb-starter" --validate
     "$MO" run "$arvo_root/cmd/arvo/main.mo" contracts --app "$app_base/examples/arvo-modb-starter" --check
+  )
+
+  echo "==> Checking and testing examples/arvo-ai-starter via mo.toml path dependencies"
+  "$MO" check "$arvo_root/examples/arvo-ai-starter/main.mo"
+  "$MO" test "$arvo_root/examples/arvo-ai-starter/main.mo"
+  (
+    app_parent="$(cd "$arvo_root/.." && pwd)"
+    app_base="$(basename "$arvo_root")"
+    cd "$app_parent"
+    "$MO" run "$arvo_root/cmd/arvo/main.mo" eval --app "$app_base/examples/arvo-ai-starter" --json >/dev/null
   )
 }
 
@@ -189,11 +199,11 @@ run_mobrowse_suite() {
   sh -n "$smoke_tmp/mobrowse-smoke/scripts/mobrowse-e2e.sh"
 
   if [ -f "$arvo_root/../modb/mo.toml" ]; then
-    echo "==> Scaffolding and testing \`arvo new --mobrowse\` (MoDB + Full Auth default)"
+    echo "==> Scaffolding and testing \`arvo new --mobrowse --ai\` (MoDB + Full Auth + AI)"
     (
       cd "$smoke_tmp"
       "$MO" run "$arvo_root/cmd/arvo/main.mo" new mobrowse-modb-full-smoke \
-        --db modb --auth full --mobrowse \
+        --db modb --auth full --mobrowse --ai \
         --dir mobrowse-modb-full-smoke \
         --arvo-path "$arvo_root" \
         --modb-path "$arvo_root/../modb" \
@@ -204,6 +214,7 @@ run_mobrowse_suite() {
     "$MO" check "$smoke_tmp/mobrowse-modb-full-smoke/test-mobrowse-e2e.mo"
     "$MO" test "$smoke_tmp/mobrowse-modb-full-smoke/test-mobrowse-e2e.mo"
     sh -n "$smoke_tmp/mobrowse-modb-full-smoke/scripts/mobrowse-e2e.sh"
+    test -f "$smoke_tmp/mobrowse-modb-full-smoke/AGENTS.md"
 
     echo "==> Scaffolding and testing \`arvo new --mobrowse\` (MoDB + Allowlist Auth)"
     (

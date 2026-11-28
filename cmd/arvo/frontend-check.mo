@@ -414,7 +414,7 @@ end
 
 ## Runs `Arvo.Testing.Eval` suites configured via `[testing] eval_suite` or present under `tests/evals/`.
 fn run_eval_phase(
-  _app_dir: Text,
+  app_dir: Text,
   tier: Text,
   cfg: Config.ArvoConfig,
   files: Files,
@@ -431,6 +431,7 @@ fn run_eval_phase(
     return not_applicable_event(t, tier, "ai_evals", suite_target, clock)
   end
   summary = EvalCmd.evaluate_suite(
+    app_dir,
     EvalCmd.EvalArgs(suite: Some(suite_target), json?: true, help?: false),
     files,
     cmd

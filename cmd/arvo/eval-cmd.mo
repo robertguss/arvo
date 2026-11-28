@@ -173,8 +173,20 @@ fn summary_to_json(s: EvalSummary) : Json
   Json.Object(fields)
 end
 
+fn resolve_exec_path(app_dir: Text, rel_path: Text) : Text
+  var d = app_dir.trim
+  while d.chars.size > 1 and d.ends_with?("/")
+    d = Text.from_chars(d.chars.take(d.chars.size - 1))
+  end
+  if d.empty? or d == "." or rel_path.starts_with?("/")
+    rel_path
+  else
+    "#{d}/#{rel_path}"
+  end
+end
+
 ## Runs `arvo eval` across discovered `.mo` eval files and prints text or JSON results.
-fn evaluate_suite(args: EvalArgs, files: Files, cmd: Command) : EvalSummary
+fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command) : EvalSummary
   rf = files.read_only
   suite_path = resolve_suite_path(rf, args.suite)
   targets = discover_eval_files(rf, suite_path)
@@ -199,7 +211,8 @@ fn evaluate_suite(args: EvalArgs, files: Files, cmd: Command) : EvalSummary
   var all_ok? = true
 
   for p in targets
-    case cmd.run("mo", ["test", "--json", p], 120.seconds)
+    exec_path = resolve_exec_path(app_dir, p)
+    case cmd.run("mo", ["test", "--json", exec_path], 120.seconds)
       Error(err):
         all_ok? = false
         total_errors += 1
@@ -253,6 +266,7 @@ end
 
 ## Runs `arvo eval` across discovered `.mo` eval files and prints text or JSON results.
 fn run_eval_cmd(
+  app_dir: Text,
   args: EvalArgs,
   files: Files,
   cmd: Command,
@@ -264,7 +278,7 @@ fn run_eval_cmd(
     return 0
   end
 
-  summary = evaluate_suite(args, files, cmd)
+  summary = evaluate_suite(app_dir, args, files, cmd)
   if summary.files_checked == 0
     msg = "no .mo eval files found under #{summary.suite_path}"
     if args.json?
@@ -309,6 +323,7 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
   )
   c_json = Console.fake()
   assert run_eval_cmd(
+    ".",
     EvalArgs(suite: None, json?: true, help?: false),
     files,
     cmd_ok,
@@ -328,6 +343,7 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     ])
   )
   assert run_eval_cmd(
+    ".",
     EvalArgs(suite: Some("tests/evals/rag-eval.mo"), json?: false, help?: false),
     files,
     cmd_fail,
@@ -337,6 +353,7 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     1
 
   assert run_eval_cmd(
+    ".",
     EvalArgs(suite: Some("tests/missing"), json?: false, help?: false),
     files,
     cmd_ok,
@@ -344,4 +361,20 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     Console.fake()
   ) ==
     1
+
+  cmd_app = Command.fake(
+    Command.replies([
+      (
+        Command.spec("mo", ["test", "--json", "examples/ai/tests/evals/rag-eval.mo"]),
+        Command.ok_output(pass_ndjson)
+      )
+    ])
+  )
+  assert evaluate_suite(
+    "examples/ai/",
+    EvalArgs(suite: Some("tests/evals/rag-eval.mo"), json?: true, help?: false),
+    files,
+    cmd_app
+  ).ok? ==
+    true
 end

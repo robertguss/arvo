@@ -1513,7 +1513,7 @@ fn run_cli(
     RunStatechartCmd(args: sa): StatechartCmd.run_statechart_cmd(sa, app_files, cmd, env, console)
     RunReplayCmd(sub: r): ReplayCmd.run_replay_cmd(r, app_files, cmd, clock, env, console)
     RunBenchCmd(args: ba): Bench.run_bench_cmd(ba, cmd, clock, console)
-    RunEvalCmd(args: ea): EvalCmd.run_eval_cmd(ea, app_files, cmd, clock, console)
+    RunEvalCmd(args: ea): EvalCmd.run_eval_cmd(app_dir, ea, app_files, cmd, clock, console)
     RunMcpCmd(args: ma): McpCmd.run_mcp_cmd(app_dir, ma, app_files, cmd, clock, env, console)
     RunDossierCmd(open?: open?):
       cfg = case Config.load(app_files.read_only)
