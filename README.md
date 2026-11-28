@@ -116,7 +116,7 @@ In Mo, `use Arvo.<...>.<Name>` binds the final segment `<Name>`.
 | `Arvo.Modb.LiveFeeds` | `LiveFeeds` | Bridges `Modb.Feeds` O(diff) commit deltas with `Arvo.Live` SSE streams and `inertia.reload`. |
 | `Arvo.Modb.Rag` | `Rag` | Governed hybrid RAG (BM25/FTS + vector RRF + chunking + `Arvo.Ai.embed_texts` + `Modb.Policy` scope filtering). |
 | `Arvo.Modb.Approvals` | `Approvals` | Speculative `Modb.World` human-in-the-loop agent approvals with row-level diffs and atomic `approve_and_land` / `reject_approval`. |
-| `Arvo.Modb.AgentRuns` | `AgentRuns` | Durable MoDB-backed agent run checkpoints (`_arvo_agent_runs`, `_arvo_agent_checkpoints`) with atomic `Arvo.Modb.Jobs` step enqueuing. |
+| `Arvo.Modb.AgentRuns` | `AgentRuns` | Durable MoDB-backed agent run checkpoints (`_arvo_agent_runs`, `_arvo_agent_checkpoints`), atomic `Arvo.Modb.Jobs` step enqueuing, and `step_once` worker execution |
 | `Arvo.Modb.Threads` | `Threads` | Durable grounded conversation threads (`_arvo_threads`, `_arvo_thread_messages`), RAG citation provenance, and cumulative usage totals. |
 | `Arvo.Modb.BillingStore` | `BillingStore` | Durable MoDB Stripe subscriptions, idempotent webhook receipts, and atomic metered usage quotas. |
 | `Arvo.Modb.Backup` | `Backup` | Sealed S3/local encrypted snapshot backup, verify, restore, and delta sync presets over `Modb.Sync`. |
@@ -132,7 +132,7 @@ In Mo, `use Arvo.<...>.<Name>` binds the final segment `<Name>`.
 
 `arvo new --mobrowse` scaffolds both an in-process `test-mobrowse-e2e.mo` suite and an out-of-process `scripts/mobrowse-e2e.sh` live-server runner (`mo serve` + `mobrowse` CLI); for large `MoDB + Auth v2` apps, running `scripts/mobrowse-e2e.sh` keeps Arvo and MoBrowse in separate compilation units within `mo 0.4.x`'s lowering budget (`E1152`).
 
-### `@arvo/react` Kit (`packages/arvo-react/` — `v0.4.0`)
+### `@arvo/react` Kit (`packages/arvo-react/` — `v0.5.0`)
 
 Turnkey React 19 + Inertia v2 + TypeScript UI kit (`tsc -p tsconfig.build.json` -> `dist/`) exporting:
 - Auth & security pages: `LoginPage`, `RegisterPage`, `VerifyEmailPage`, `ForgotPasswordPage`, `ResetPasswordPage`, `MfaChallengePage`, `SecuritySettingsPage`
@@ -175,7 +175,7 @@ Requires [**Mo 0.4.1+**](https://github.com/robertguss/mo).
 
 - SQLite starter: [`examples/arvo-starter`](examples/arvo-starter/README.md)
 - MoDB starter: [`examples/arvo-modb-starter`](examples/arvo-modb-starter/README.md) (features `ReadFiles`-only `GET` routes, `Modb.Ledger`, `Arvo.Modb.Search`, `Arvo.Live` SSE on `303` redirects, `/mcp`, and `/__arvo`)
-- AI-first starter (`v0.4.0`): [`examples/arvo-ai-starter`](examples/arvo-ai-starter/README.md) (features `Arvo.Ai`, `Arvo.Modb.Rag`, `Arvo.Modb.Approvals`, `Arvo.Modb.Threads`, `Arvo.Modb.AgentRuns`, Vite React 19 + SSR prerendering + `Arvo.Seo`, `Arvo.Billing` + `Arvo.Policy`, `Arvo.Metrics`, and `arvo eval`)
+- AI-first starter (`v0.5.0`): [`examples/arvo-ai-starter`](examples/arvo-ai-starter/README.md) (features `Arvo.Ai`, `Arvo.Modb.Rag`, `Arvo.Modb.Approvals`, `Arvo.Modb.Threads` SSE `Last-Event-ID` resume, `Arvo.Modb.AgentRuns` + `step_once` worker, Vite React 19 + SSR prerendering + `Arvo.Seo`, `Arvo.Billing` + `Arvo.Policy`, `Arvo.Metrics`, and `arvo eval --arvo-eval-report`)
 
 ```bash
 # Scaffold a new full-stack app (interactive or scripted via bin/arvo or cmd/arvo)
@@ -227,7 +227,7 @@ MODB_PATH=/path/to/modb MOBROWSE_PATH=/path/to/mobrowse ./scripts/test.sh
 npm --prefix packages/arvo-react run typecheck && npm --prefix packages/arvo-react run build && npm --prefix packages/arvo-react test
 ```
 
-`./scripts/test.sh` enforces zero `Sqlite`/`Modb`/`Mobrowse` leakage inside `lib/arvo/*.mo`, checks & tests all core/SQLite/testing/fixture/CLI/starter modules, validates `.feature.md` specs and `arvo contracts --check`, runs statechart sync & replay checks, passes all 17 `--strength` suites at `kill_rate == 1`, tests `packages/arvo-modb/` + `examples/arvo-modb-starter/main.mo` + `examples/arvo-ai-starter/main.mo` + `arvo eval`, and tests `packages/arvo-mobrowse/` + `arvo new --mobrowse --ai` end-to-end apps.
+`./scripts/test.sh` enforces zero `Sqlite`/`Modb`/`Mobrowse` leakage inside `lib/arvo/*.mo`, checks & tests all core/SQLite/testing/fixture/CLI/starter modules, validates `.feature.md` specs and `arvo contracts --check`, runs statechart sync & replay checks, passes all 18 `--strength` suites at `kill_rate == 1`, tests `packages/arvo-modb/` + `examples/arvo-modb-starter/main.mo` + `examples/arvo-ai-starter/main.mo` + `arvo eval` (`--arvo-eval-report`), and tests `packages/arvo-mobrowse/` + `arvo new --mobrowse --ai` end-to-end apps.
 
 ---
 

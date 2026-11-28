@@ -1,4 +1,4 @@
-## Single-binary AI-first Arvo v0.4.0 starter application (`Arvo.Ai`, `Arvo.Modb.Rag`,
+## Single-binary AI-first Arvo v0.5.0 starter application (`Arvo.Ai`, `Arvo.Modb.Rag`,
 ## `Arvo.Modb.Approvals`, `Arvo.Modb.Threads`, `Arvo.Modb.AgentRuns`, `Arvo.Seo` + SSR prerender,
 ## `Arvo.Billing` + `Arvo.Policy`, and `Arvo.Metrics`).
 module Main
