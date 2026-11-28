@@ -1,4 +1,4 @@
-# Arvo AI Starter (`v0.5.1`)
+# Arvo AI Starter (`v0.6.0`)
 
 Flagship single-binary AI SaaS starter combining:
 
