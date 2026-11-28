@@ -86,7 +86,7 @@ fn contracts() : Inertia.AppContractManifest
     Inertia.page_contract[HomeProps, SharedProps]("Pricing", ["/pricing"], Inertia.Of, Inertia.Of)
   ]
   routes = [
-    Inertia.route_contract[ChatInput, SharedProps, ChatOutput](
+    Inertia.route_contract[ChatInput, ChatOutput, AppError](
       "ai.chat",
       "POST",
       "/api/ai/chat",

@@ -695,35 +695,35 @@ fn route_contract_schemas(
   )
 end
 
-## Derives a typed `RouteContract` from compiler-generated `I`, `O`, and `E` schemas.
+## Derives a typed `RouteContract` from compiler-generated `A` (input), `B` (output), and `C` (error) schemas.
 fn route_contract(
   name: Text,
   method: Text,
   path: Text,
-  _input: SchemaTag(I),
-  _output: SchemaTag(O),
-  _err: SchemaTag(E)
+  _input: SchemaTag(A),
+  _output: SchemaTag(B),
+  _err: SchemaTag(C)
 ) : RouteContract
-  where I: Json, O: Json, E: Json
-  route_contract_schemas(name, method, path, Json.schema[I](), Json.schema[O](), Json.schema[E]())
+  where A: Json, B: Json, C: Json
+  route_contract_schemas(name, method, path, Json.schema[A](), Json.schema[B](), Json.schema[C]())
 end
 
-## Derives a typed `RouteContract` for inputless (`GET`/`DELETE`) routes.
+## Derives a typed `RouteContract` for inputless (`GET`/`DELETE`) routes from `A` (output) and `B` (error).
 fn route_contract_no_input(
   name: Text,
   method: Text,
   path: Text,
-  _output: SchemaTag(O),
-  _err: SchemaTag(E)
+  _output: SchemaTag(A),
+  _err: SchemaTag(B)
 ) : RouteContract
-  where O: Json, E: Json
+  where A: Json, B: Json
   route_contract_schemas(
     name,
     method,
     path,
     Json.Object({"type": Json.String("null")}),
-    Json.schema[O](),
-    Json.schema[E]()
+    Json.schema[A](),
+    Json.schema[B]()
   )
 end
 
@@ -1001,7 +1001,7 @@ test "render_page renders typed props/shared with escaping, partial reloads, sta
   encoded = Json.encode(contract)
   assert Json.decode_strict[PageContract](encoded) == Ok(contract)
 
-  r_pay = route_contract[SamplePageProps, SampleSharedProps, SamplePageProps](
+  r_pay = route_contract[SamplePageProps, SampleSharedProps, InertiaConfig](
     "items.create",
     "post",
     "/items",
@@ -1010,6 +1010,9 @@ test "render_page renders typed props/shared with escaping, partial reloads, sta
     Of
   )
   assert r_pay.method == "POST"
+  assert r_pay.input_schema.path("properties.count") != None
+  assert r_pay.output_schema.path("properties.viewer") != None
+  assert r_pay.error_schema.path("properties.app_title") != None
   r_list = route_contract_no_input[SamplePageProps, SampleSharedProps](
     "items.index",
     "get",
@@ -1018,6 +1021,8 @@ test "render_page renders typed props/shared with escaping, partial reloads, sta
     Of
   )
   assert r_list.method == "GET" and r_list.input_schema == Json.Object({"type": Json.String("null")})
+  assert r_list.output_schema.path("properties.count") != None
+  assert r_list.error_schema.path("properties.viewer") != None
   manifest = AppContractManifest(pages: [contract], routes: [r_pay, r_list])
   assert Json.decode_strict[AppContractManifest](Json.encode(manifest)) == Ok(manifest)
 end

@@ -365,7 +365,8 @@ test "Codegen translates all Mo Json.schema types into deterministic TypeScript 
   assert ts_routes.contains?("\"bills.index\": { method: \"GET\", path: \"/bills\" },")
   assert ts_routes.contains?("export interface ArvoRouteInputs {")
   assert ts_routes.contains?("\"bills.index\": null;")
-  assert ts_routes.contains?("export interface ArvoRouteOutputs {")
-  assert ts_routes.contains?("export interface ArvoRouteErrors {")
+  assert ts_routes.contains?("\"bills.pay\": {") and ts_routes.contains?("\"ok?\": boolean")
+  assert ts_routes.contains?("export interface ArvoRouteOutputs {\n  \"bills.index\": { id: number };\n  \"bills.pay\": { id: number };\n}")
+  assert ts_routes.contains?("export interface ArvoRouteErrors {\n  \"bills.index\": { viewer: { id: number } | null };\n  \"bills.pay\": { viewer: { id: number } | null };\n}")
   assert ts_routes.contains?("export type ArvoRouteName = keyof typeof arvoRoutes;")
 end

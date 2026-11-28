@@ -33,7 +33,7 @@ export const arvoRoutes = {
 } as const;
 
 export interface ArvoRouteInputs {
-  "ai.chat": { app_name: string; version: string };
+  "ai.chat": { customer_id: string; prompt: string };
 }
 
 export interface ArvoRouteOutputs {
@@ -41,7 +41,7 @@ export interface ArvoRouteOutputs {
 }
 
 export interface ArvoRouteErrors {
-  "ai.chat": { customer_id: string; prompt: string };
+  "ai.chat": { forbidden: { reason: string } } | { bad_input: { reason: string } } | { server_failed: { reason: string } };
 }
 
 export type ArvoRouteName = keyof typeof arvoRoutes;
