@@ -1,3 +1,8 @@
+export {
+  ApprovalCard,
+  type ApprovalCardProps,
+  type PendingApprovalItem,
+} from "./components/ApprovalCard";
 export { AuditTimeline } from "./components/AuditTimeline";
 export type {
   AuditTimelineEntry,
@@ -6,6 +11,33 @@ export type {
   ReplayProposalItem,
   RowDiffItem,
 } from "./components/AuditTimeline";
+export {
+  DataTable,
+  type DataTableColumn,
+  type DataTableProps,
+} from "./components/DataTable";
+export {
+  FlashToaster,
+  type FlashKind,
+  type FlashMessages,
+  type FlashToasterProps,
+} from "./components/FlashToaster";
+export { Modal, type ModalProps } from "./components/Modal";
+export { Pagination, type PaginationProps } from "./components/Pagination";
+export { useArvoChat } from "./hooks/useArvoChat";
+export type {
+  ChatMessage,
+  ChatRole,
+  ChatToolCall,
+  UseArvoChatOptions,
+  UseArvoChatResult,
+} from "./hooks/useArvoChat";
+export { useArvoForm } from "./hooks/useArvoForm";
+export type {
+  FormErrors,
+  UseArvoFormOptions,
+  UseArvoFormResult,
+} from "./hooks/useArvoForm";
 export { useArvoLive } from "./hooks/useArvoLive";
 export type {
   EventSourceLike,

@@ -16,6 +16,7 @@ node_modules/
 .vite/
 .stryker-tmp/
 *.tsbuildinfo
+packages/arvo-react/dist/
 examples/arvo-starter/public/assets/
 examples/arvo-starter/public/manifest.json
 

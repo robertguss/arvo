@@ -1,13 +1,23 @@
 {
   "name": "@arvo/react",
-  "version": "0.2.0",
-  "private": true,
+  "version": "0.3.0",
+  "private": false,
   "type": "module",
-  "description": "Turnkey React 19 + Inertia v2 Auth, Passkey/TOTP, Security Settings, and Real-Time Live SSE kit for Arvo apps",
+  "description": "Turnkey React 19 + Inertia v2 Auth, AI Streaming Chat, Speculative World Approvals, Forms, UI Primitives, and Live SSE kit for Arvo apps",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
   },
+  "files": [
+    "dist",
+    "README.md"
+  ],
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
