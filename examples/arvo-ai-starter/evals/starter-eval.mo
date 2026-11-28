@@ -23,7 +23,7 @@ test "AI triage eval passes structured JSON, tool call, latency, and cost gates"
     ]
   )
   r1 = Eval.evaluate_case(c1, obs)
-  summary = Eval.summarize_suite("arvo-ai-starter", "v0.3.0", [r1])
+  summary = Eval.summarize_suite("arvo-ai-starter", "v0.4.0", [r1])
   assert summary.total == 1 and summary.passed == 1 and summary.failed == 0
   assert Ai.strip_json_fences(obs.output).contains?("refund")
 end

@@ -1,5 +1,6 @@
-## Single-binary AI-first Arvo v0.3.0 starter application (`Arvo.Ai`, `Arvo.Modb.Rag`,
-## `Arvo.Modb.Approvals`, `Arvo.Seo` + SSR prerender, `Arvo.Billing` + `Arvo.Policy`, and `Arvo.Metrics`).
+## Single-binary AI-first Arvo v0.4.0 starter application (`Arvo.Ai`, `Arvo.Modb.Rag`,
+## `Arvo.Modb.Approvals`, `Arvo.Modb.Threads`, `Arvo.Modb.AgentRuns`, `Arvo.Seo` + SSR prerender,
+## `Arvo.Billing` + `Arvo.Policy`, and `Arvo.Metrics`).
 module Main
 use Api
 use Arvo.Ai
@@ -27,6 +28,10 @@ api
   get "/api/approvals" Routes.list_approvals
   post "/api/approvals/:world_id/approve" Routes.approve_world
   post "/api/approvals/:world_id/reject" Routes.reject_world
+  post "/api/threads" Routes.create_thread
+  get "/api/threads/:thread_id/messages" Routes.list_thread_messages
+  post "/api/agent-runs" Routes.start_agent_run
+  get "/api/agent-runs/:run_id" Routes.get_agent_run
 
   status Routes.Forbidden(_) = 403
   status Routes.BadInput(_) = 422
@@ -205,4 +210,43 @@ test "Arvo AI Starter serves SEO SSR shells, metrics, Stripe webhooks, RAG, and 
   assert Kb.publish_note_world(files.read_only, Routes.kb_db_path, "deploy-checklist") is
     Ok(Some(saved_note))
   assert saved_note.title == "Deploy Checklist"
+
+  # 4. Durable Threads & Checkpointed AgentRuns endpoints
+  thr_res = WebTest.post_json(
+    guest,
+    app,
+    "/api/threads",
+    Json.Object({"actor_id": Json.String("usr_ada"), "title": Json.String("Deploy Thread")})
+  ).1
+  assert thr_res.status == 201 and thr_res.text.contains?("thr_")
+  thr_json = case Json.parse(thr_res.text)
+    Ok(j): j
+    Error(_): stop "invalid thr_res json"
+  end
+  tid = thr_json.text_at("thread_id") or stop "missing thread_id"
+
+  tmsgs_res = WebTest.get(guest, app, "/api/threads/#{tid}/messages").1
+  assert tmsgs_res.status == 200 and tmsgs_res.text.contains?("\"messages\":[]")
+
+  run_res = WebTest.post_json(
+    guest,
+    app,
+    "/api/agent-runs",
+    Json.Object({
+      "thread_id": Json.String(tid),
+      "actor_id": Json.String("usr_ada"),
+      "goal": Json.String("Verify release"),
+      "max_steps": Json.int(4),
+      "max_micro_usd": Json.int(500)
+    })
+  ).1
+  assert run_res.status == 201 and run_res.text.contains?("run_")
+  run_json = case Json.parse(run_res.text)
+    Ok(j): j
+    Error(_): stop "invalid run_res json"
+  end
+  rid = run_json.text_at("run_id") or stop "missing run_id"
+
+  get_run_res = WebTest.get(guest, app, "/api/agent-runs/#{rid}").1
+  assert get_run_res.status == 200 and get_run_res.text.contains?("\"checkpoints\":[")
 end

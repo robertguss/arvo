@@ -1,6 +1,6 @@
 # AGENTS.md — Arvo AI Starter Playbook
 
-This starter demonstrates an **AI-first full-stack Arvo v0.3.0 application** with zero-Node production binaries and transactional MoDB governance.
+This starter demonstrates an **AI-first full-stack Arvo v0.4.0 application** with zero-Node production binaries and transactional MoDB governance.
 
 ## Architecture
 

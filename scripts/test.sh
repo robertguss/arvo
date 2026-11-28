@@ -108,7 +108,7 @@ pathlib.Path("'"$REPLAY_REL"'/noreq.json").write_text(json.dumps(b))
   "$MO" test "$REPLAY_REL/noreq/replay-regression.mo"
 )
 
-echo "==> Running all 16 --strength intent suites (must score 1.0 with 0 survived)"
+echo "==> Running all 17 --strength intent suites (must score 1.0 with 0 survived)"
 check_strength_suite() {
   local sdir="$1"
   local target="$2"
@@ -123,7 +123,7 @@ check_strength_suite() {
   ' > /dev/null
 }
 
-for mod in session csrf auth inertia changeset keyring rate-limit totp policy ai billing; do
+for mod in session csrf auth inertia changeset keyring rate-limit totp policy ai billing agent-run; do
   dir_mod="${mod//-/_}"
   check_strength_suite "$ROOT/strength/arvo_${dir_mod}" "$ROOT/lib/arvo/${mod}.mo"
 done

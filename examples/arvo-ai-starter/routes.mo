@@ -1,6 +1,6 @@
 ## Routes and Inertia v2/RouteContract manifest for `arvo-ai-starter` combining
-## `Arvo.Ai`, `Arvo.Modb.Rag`, `Arvo.Modb.Approvals`, `Arvo.Seo`, `Arvo.Billing`,
-## `Arvo.Policy`, and `Arvo.Metrics`.
+## `Arvo.Ai`, `Arvo.Modb.Rag`, `Arvo.Modb.Approvals`, `Arvo.Modb.Threads`,
+## `Arvo.Modb.AgentRuns`, `Arvo.Seo`, `Arvo.Billing`, `Arvo.Policy`, and `Arvo.Metrics`.
 module Routes
 expose HomeProps(..),
 SharedProps(..),
@@ -9,6 +9,8 @@ ChatOutput(..),
 AppError(..),
 kb_db_path,
 billing_db_path,
+thread_db_path,
+agent_db_path,
 contracts,
 home,
 pricing,
@@ -21,11 +23,17 @@ post_chat,
 kb_search,
 list_approvals,
 approve_world,
-reject_world
+reject_world,
+create_thread,
+list_thread_messages,
+start_agent_run,
+get_agent_run
 use Api
 use Arvo.Ai
 use Arvo.Inertia
 use Arvo.Metrics
+use Arvo.Modb.AgentRuns
+use Arvo.Modb.Threads
 use Arvo.Policy
 use Arvo.Seo
 use BillingOps
@@ -34,6 +42,8 @@ use Kb
 
 kb_db_path = "kb.modb"
 billing_db_path = "billing.modb"
+thread_db_path = "threads.modb"
+agent_db_path = "agent-runs.modb"
 
 ## Shared Inertia props carried across public and authenticated pages.
 struct SharedProps
@@ -134,7 +144,7 @@ fn render_ssr_inertia(
   head = Seo.render_head_tags(seo)
   fallback_cfg = Inertia.InertiaConfig(
     app_title: seo.title,
-    version: "0.3.0",
+    version: "0.4.0",
     vite_dev_url: None,
     entry_js: "/assets/main.js",
     entry_css: ["/assets/main.css"],
@@ -149,7 +159,7 @@ fn render_ssr_inertia(
     Error(_): fallback_cfg
   end
   ssr_body = Inertia.load_prerendered_body(rf, "public/prerender", route_path) or ""
-  shared = SharedProps(app_name: "arvo-ai-starter", version: "0.3.0")
+  shared = SharedProps(app_name: "arvo-ai-starter", version: "0.4.0")
   p_fields = case props.to_json
     Json.Object(m): m
     Json.Null | Json.Boolean(_) | Json.Number(_) | Json.String(_) | Json.Array(_): {}
@@ -243,7 +253,7 @@ fn robots(_req: Api.Request) : Result(Api.Response, AppError)
 end
 
 fn sample_registry() : Metrics.MetricsRegistry
-  Metrics.new_registry("arvo-ai-starter", "0.3.0")
+  Metrics.new_registry("arvo-ai-starter", "0.4.0")
     .record_http_request("GET", "/", 200, 4.2)
     .record_ai_call("openai", "gpt-5-mini", 48, 22, 185.0, true)
 end
@@ -365,4 +375,79 @@ fn reject_world(_req: Api.Request, files: Files, clock: Clock, world_id: Text) :
   try Kb.reject_note_world(files, kb_db_path, world_id, clock.now)
     .map_error(fn(e) BadInput(reason: e) end)
   Ok(Api.encoded_json_response(200, Json.Object({"status": Json.String("rejected")})))
+end
+
+## Creates a durable `Arvo.Modb.Threads` conversation thread.
+fn create_thread(req: Api.Request, files: Files, rng: SecureRandom, clock: Clock) : Result(
+  Api.Response,
+  AppError
+)
+  doc = try Json.parse(req.text or "{}")
+    .map_error(fn(e) BadInput(reason: "invalid thread JSON: #{e}") end)
+  actor_id = (doc.text_at("actor_id") or "usr_ada").trim
+  title = (doc.text_at("title") or "AI Thread").trim
+  if actor_id.empty? or title.empty?
+    return Error(BadInput(reason: "actor_id and title are required"))
+  end
+  sys_prompt = doc.text_at("system_prompt")
+  thr = try Threads.create_thread(files, thread_db_path, rng, clock, actor_id, title, sys_prompt)
+    .map_error(fn(e) ServerFailed(reason: e) end)
+  Ok(Api.encoded_json_response(201, thr.to_json))
+end
+
+## Lists chronological messages for `thread_id` (`ReadFiles` only).
+fn list_thread_messages(_req: Api.Request, rf: ReadFiles, thread_id: Text) : Result(
+  Api.Response,
+  AppError
+)
+  msgs = try Threads.list_messages(rf, thread_db_path, thread_id, 100)
+    .map_error(fn(e) ServerFailed(reason: e) end)
+  Ok(
+    Api.encoded_json_response(
+      200,
+      Json.Object({"thread_id": Json.String(thread_id), "messages": msgs.to_json})
+    )
+  )
+end
+
+## Starts a checkpointed `Arvo.Modb.AgentRuns` execution with an atomic `agent.step` job.
+fn start_agent_run(req: Api.Request, files: Files, rng: SecureRandom, clock: Clock) : Result(
+  Api.Response,
+  AppError
+)
+  doc = try Json.parse(req.text or "{}")
+    .map_error(fn(e) BadInput(reason: "invalid agent run JSON: #{e}") end)
+  thread_id = (doc.text_at("thread_id") or "thr_default").trim
+  actor_id = (doc.text_at("actor_id") or "usr_ada").trim
+  goal = (doc.text_at("goal") or "").trim
+  if goal.empty?
+    return Error(BadInput(reason: "goal is required"))
+  end
+  max_steps = doc.int_at("max_steps") or 4
+  max_budget = doc.int_at("max_micro_usd")
+  run = try AgentRuns.create_run(
+    files,
+    agent_db_path,
+    rng,
+    clock,
+    thread_id,
+    actor_id,
+    goal,
+    [Ai.user_msg(goal)],
+    max_steps,
+    max_budget,
+    true
+  ).map_error(fn(e) ServerFailed(reason: e) end)
+  Ok(Api.encoded_json_response(201, run.to_json))
+end
+
+## Inspects one durable `AgentRunRecord` and its checkpoint history (`ReadFiles` only).
+fn get_agent_run(_req: Api.Request, rf: ReadFiles, run_id: Text) : Result(Api.Response, AppError)
+  case try AgentRuns.get_run(rf, agent_db_path, run_id).map_error(fn(e) ServerFailed(reason: e) end)
+    None: Ok(Api.encoded_json_response(404, Json.Object({"error": Json.String("run not found")})))
+    Some(run):
+      ckpts = try AgentRuns.list_checkpoints(rf, agent_db_path, run_id)
+        .map_error(fn(e) ServerFailed(reason: e) end)
+      Ok(Api.encoded_json_response(200, Json.Object({"run": run.to_json, "checkpoints": ckpts.to_json})))
+  end
 end

@@ -1,6 +1,7 @@
 import { Link } from "@inertiajs/react";
 import {
   ApprovalCard,
+  CitationList,
   DataTable,
   FlashToaster,
   Modal,
@@ -26,8 +27,11 @@ export default function Home({
   app_name,
   version,
 }: HomePageProps): ReactElement {
-  const chat = useArvoChat({ endpoint: "/api/ai/chat" });
   const [customerId, setCustomerId] = useState("cus_ada");
+  const chat = useArvoChat({
+    endpoint: "/api/ai/chat",
+    bodyExtra: { customer_id: customerId },
+  });
   const [kbQuery, setKbQuery] = useState("Arvo");
   const [kbHits, setKbHits] = useState<KbHit[]>([]);
   const [approvals, setApprovals] = useState<PendingApprovalItem[]>([]);
@@ -140,6 +144,7 @@ export default function Home({
               <div key={m.id} className="rounded border border-slate-200 bg-white p-2.5">
                 <span className="mr-2 text-xs font-semibold uppercase text-slate-500">{m.role}</span>
                 <span>{m.content || (chat.streaming ? "..." : "")}</span>
+                {m.citations && m.citations.length > 0 && <CitationList citations={m.citations} />}
               </div>
             ))
           )}
