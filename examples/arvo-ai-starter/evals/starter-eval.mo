@@ -23,7 +23,7 @@ fn build_report() : Eval.EvalReport
     ]
   )
   r1 = Eval.evaluate_case(c1, obs)
-  Eval.summarize_suite("arvo-ai-starter", "v0.5.0", [r1])
+  Eval.summarize_suite("arvo-ai-starter", "v0.5.1", [r1])
 end
 
 ## Supports `mo run evals/starter-eval.mo --arvo-eval-report` for real cost & latency capture in `arvo eval`.

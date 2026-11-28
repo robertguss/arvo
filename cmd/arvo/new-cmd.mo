@@ -2280,7 +2280,6 @@ fn render_ai_assistant_mo(n: NewArgs) : Text
   use Arvo.AgentRun
   use Arvo.Ai
   use Arvo.Changeset
-  use Json
 
   struct AssistantReply
     answer: Text
@@ -2332,7 +2331,7 @@ end
 fn render_ai_assistant_eval_mo(n: NewArgs) : Text
   """
   ## Deterministic `Arvo.Testing.Eval` suite for #{n.app_name}'s AI assistant.
-  module Evals.Assistant
+  module AssistantEval
   use Arvo.Testing.Eval
 
   fn build_report() : Eval.EvalReport
@@ -2592,8 +2591,10 @@ test "NewCmd validates app names, scaffolds MoDB/SQLite presets with exact arvo.
   assert files.exists?("ai-app/frontend/src/ssr.tsx")
   assert files.read_text("ai-app/lib/ai-assistant.mo") is Ok(ai_mod) and
     ai_mod.contains?("create_assistant_run") and
-    ai_mod.contains?("Arvo.AgentRun")
+    ai_mod.contains?("Arvo.AgentRun") and
+    not ai_mod.contains?("use Json")
   assert files.read_text("ai-app/tests/evals/assistant-eval.mo") is Ok(ai_eval) and
+    ai_eval.contains?("module AssistantEval") and
     ai_eval.contains?("--arvo-eval-report")
   assert files.read_text("ai-app/arvo.toml") is Ok(ai_toml) and
     ai_toml.contains?("eval_suite = \"tests/evals\"") and

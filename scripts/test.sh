@@ -166,7 +166,7 @@ run_modb_suite() {
     cd "$app_parent"
     "$MO" run "$arvo_root/cmd/arvo/main.mo" feature --app "$app_base/examples/arvo-ai-starter" --validate
     "$MO" run "$arvo_root/cmd/arvo/main.mo" contracts --app "$app_base/examples/arvo-ai-starter" --check
-    "$MO" run "$arvo_root/cmd/arvo/main.mo" eval --app "$app_base/examples/arvo-ai-starter" --json >/dev/null
+    "$MO" run "$arvo_root/cmd/arvo/main.mo" eval --app "$app_base/examples/arvo-ai-starter" --json | grep -q '"report_present?":true'
   )
   sh -n "$arvo_root/examples/arvo-ai-starter/scripts/mobrowse-e2e.sh"
 
@@ -186,8 +186,9 @@ run_mobrowse_suite() {
   "$MO" check "$arvo_root/packages/arvo-mobrowse/tests/e2e-suite.mo"
   "$MO" test "$arvo_root/packages/arvo-mobrowse/tests/e2e-suite.mo"
 
-  local smoke_tmp
-  smoke_tmp="$(mktemp -d)"
+  local smoke_parent smoke_tmp
+  smoke_parent="$(cd "$arvo_root/.." && pwd)"
+  smoke_tmp="$(mktemp -d "$smoke_parent/smoke.XXXXXX")"
   CLEANUP_DIRS+=("$smoke_tmp")
 
   echo "==> Scaffolding and testing \`arvo new --mobrowse\` (SQLite + Full Auth)"
@@ -218,10 +219,19 @@ run_mobrowse_suite() {
     )
     "$MO" check "$smoke_tmp/mobrowse-modb-full-smoke/main.mo"
     "$MO" test "$smoke_tmp/mobrowse-modb-full-smoke/main.mo"
+    "$MO" check "$smoke_tmp/mobrowse-modb-full-smoke/lib/ai-assistant.mo"
+    "$MO" check "$smoke_tmp/mobrowse-modb-full-smoke/tests/evals/assistant-eval.mo"
+    "$MO" test "$smoke_tmp/mobrowse-modb-full-smoke/tests/evals/assistant-eval.mo"
+    (
+      smoke_rel="${smoke_tmp#$smoke_parent/}"
+      cd "$smoke_parent"
+      "$MO" run "$arvo_root/cmd/arvo/main.mo" eval --app "$smoke_rel/mobrowse-modb-full-smoke" --json | grep -q '"report_present?":true'
+    )
     "$MO" check "$smoke_tmp/mobrowse-modb-full-smoke/test-mobrowse-e2e.mo"
     "$MO" test "$smoke_tmp/mobrowse-modb-full-smoke/test-mobrowse-e2e.mo"
     sh -n "$smoke_tmp/mobrowse-modb-full-smoke/scripts/mobrowse-e2e.sh"
     test -f "$smoke_tmp/mobrowse-modb-full-smoke/AGENTS.md"
+    test -f "$smoke_tmp/mobrowse-modb-full-smoke/frontend/src/ssr.tsx"
 
     echo "==> Scaffolding and testing \`arvo new --mobrowse\` (MoDB + Allowlist Auth)"
     (
