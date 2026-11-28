@@ -12,6 +12,11 @@ export type {
   RowDiffItem,
 } from "./components/AuditTimeline";
 export {
+  CitationList,
+  safeCitationHref,
+  type CitationListProps,
+} from "./components/CitationList";
+export {
   DataTable,
   type DataTableColumn,
   type DataTableProps,
@@ -26,6 +31,7 @@ export { Modal, type ModalProps } from "./components/Modal";
 export { Pagination, type PaginationProps } from "./components/Pagination";
 export { useArvoChat } from "./hooks/useArvoChat";
 export type {
+  ChatCitation,
   ChatMessage,
   ChatRole,
   ChatToolCall,
