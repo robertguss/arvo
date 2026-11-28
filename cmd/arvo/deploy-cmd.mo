@@ -24,12 +24,14 @@ run_build,
 run_deploy
 use Config
 use DevCmd
+use Json
 
 ## Parsed CLI options for `arvo build`.
 struct BuildArgs
   out_dir: Text
   skip_frontend?: Bool
   skip_checks?: Bool
+  prerender?: Bool
   dry_run?: Bool
   emit_script?: Bool
   help?: Bool
@@ -113,17 +115,19 @@ end
 ## Usage text for `arvo build`.
 fn build_usage() : Text
   """
-    usage: arvo build [--app DIR] [--out .arvo/dist] [--skip-frontend] [--skip-checks] [--dry-run] [--emit-script]
+    usage: arvo build [--app DIR] [--out .arvo/dist] [--skip-frontend] [--skip-checks] [--prerender] [--dry-run] [--emit-script]
 
-    Runs `mo check`, optional contract & feature validation, Vite production build, and stages a
-    self-contained release bundle in `--out` with all local `mo.toml` path dependencies vendored
-    under `vendor/` so target VMs need zero sibling checkouts.
+    Runs `mo check`, optional contract & feature validation, Vite production build, optional
+    build-time SSR prerender (`--prerender`), and stages a self-contained release bundle in `--out`
+    with all local `mo.toml` path dependencies vendored under `vendor/` so target VMs need zero Node
+    or sibling checkouts.
 
     Flags:
       --app DIR         Target application subdirectory (default: `.`)
       --out DIR         Output directory for release bundle (default: `.arvo/dist`)
       --skip-frontend   Skip `tsc --noEmit` and `vite build`
       --skip-checks     Skip pre-bundle `arvo contracts --check` and `arvo feature --validate`
+      --prerender       Run Vite SSR prerender at build time into [seo].prerender_out (zero Node in prod)
       --dry-run         Emit BuildPlan JSON without writing files
       --emit-script     Print POSIX build script for host execution
       -h, --help        Show this help
@@ -195,6 +199,7 @@ fn parse_build_args(rest: List(Text)) : Result(BuildArgs, Text)
   var out_dir = ".arvo/dist"
   var skip_frontend? = false
   var skip_checks? = false
+  var prerender? = false
   var dry_run? = false
   var emit_script? = false
   var i = 0
@@ -206,6 +211,7 @@ fn parse_build_args(rest: List(Text)) : Result(BuildArgs, Text)
           out_dir: out_dir,
           skip_frontend?: skip_frontend?,
           skip_checks?: skip_checks?,
+          prerender?: prerender?,
           dry_run?: dry_run?,
           emit_script?: emit_script?,
           help?: true
@@ -215,6 +221,8 @@ fn parse_build_args(rest: List(Text)) : Result(BuildArgs, Text)
       skip_frontend? = true
     else if a == "--skip-checks"
       skip_checks? = true
+    else if a == "--prerender"
+      prerender? = true
     else if a == "--dry-run"
       dry_run? = true
     else if a == "--emit-script"
@@ -232,6 +240,7 @@ fn parse_build_args(rest: List(Text)) : Result(BuildArgs, Text)
       out_dir: out_dir,
       skip_frontend?: skip_frontend?,
       skip_checks?: skip_checks?,
+      prerender?: prerender?,
       dry_run?: dry_run?,
       emit_script?: emit_script?,
       help?: false
@@ -718,6 +727,52 @@ fn build_bundle_script(bargs: BuildArgs, cfg: Config.ArvoConfig) : Text
     )}; fi"
   end).join("\n")
 
+  prerender_routes = if cfg.prerender_routes.empty?
+    ["/"]
+  else
+    cfg.prerender_routes
+  end
+  routes_json = Json.Array(prerender_routes.map(fn(r) Json.String(r) end)).to_text
+  prerender_step = if not bargs.prerender?
+    "# build-time SSR prerender skipped (pass --prerender to enable)"
+  else if bargs.skip_frontend?
+    "# build-time SSR prerender skipped via --skip-frontend"
+  else
+    """
+    PRERENDER_OUT="$PWD/"#{q(cfg.prerender_out)}
+    mkdir -p "$PRERENDER_OUT"
+    if [ -f #{q("#{fdir}/scripts/prerender.mjs")} ]; then
+      (cd #{q(fdir)} && ARVO_PRERENDER_ROUTES=#{q(routes_json)} ARVO_PRERENDER_OUT="$PRERENDER_OUT" node scripts/prerender.mjs)
+    elif [ -f #{q("#{fdir}/src/ssr.tsx")} ] || [ -f #{q("#{fdir}/src/ssr.ts")} ]; then
+      SSR_ENTRY="src/ssr.ts"
+      if [ -f #{q("#{fdir}/src/ssr.tsx")} ]; then SSR_ENTRY="src/ssr.tsx"; fi
+      (
+        cd #{q(fdir)}
+        npx vite build --ssr "$SSR_ENTRY" --outDir dist-ssr
+        ARVO_PRERENDER_ROUTES=#{q(routes_json)} ARVO_PRERENDER_OUT="$PRERENDER_OUT" node --input-type=module -e '
+          import fs from "node:fs";
+          import path from "node:path";
+          import { pathToFileURL } from "node:url";
+          const routes = JSON.parse(process.env.ARVO_PRERENDER_ROUTES || "[\"/\"]");
+          const outDir = process.env.ARVO_PRERENDER_OUT;
+          const ssrFile = fs.existsSync("dist-ssr/ssr.js") ? "dist-ssr/ssr.js" : "dist-ssr/ssr.mjs";
+          const mod = await import(pathToFileURL(path.resolve(ssrFile)).href);
+          const render = mod.render || mod.default;
+          if (typeof render !== "function") throw new Error("src/ssr must export render(route)");
+          for (const r of routes) {
+            const html = await render(r);
+            const clean = r.split("?")[0].split("/").filter(Boolean).join("/");
+            const rel = clean === "" ? "index.html" : `${clean}.html`;
+            const dest = path.join(outDir, rel);
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.writeFileSync(dest, typeof html === "string" ? html : String(html ?? ""), "utf8");
+          }
+        '
+      )
+    fi
+    """
+  end
+
   fe_step = if bargs.skip_frontend?
     "# frontend build skipped via --skip-frontend"
   else
@@ -730,6 +785,7 @@ fn build_bundle_script(bargs: BuildArgs, cfg: Config.ArvoConfig) : Text
         exit 1
       fi
       (cd #{q(fdir)} && npx tsc --noEmit && npm run build)
+      #{prerender_step}
     fi
     """
   end
@@ -860,6 +916,10 @@ fn build_bundle_script(bargs: BuildArgs, cfg: Config.ArvoConfig) : Text
     mkdir -p "$OUT_DIR/public"
     rm -rf "$OUT_DIR/public/assets"
     cp -a "public/assets" "$OUT_DIR/public/"
+  fi
+  if [ -d #{q(cfg.prerender_out)} ]; then
+    mkdir -p "$OUT_DIR/"#{q(cfg.prerender_out)}
+    cp -a #{q(cfg.prerender_out)}/. "$OUT_DIR/"#{q(cfg.prerender_out)}/
   fi
   #{extra_copy}
   OUT_ABS="$(cd "$OUT_DIR" && pwd)"
@@ -1392,6 +1452,7 @@ fn run_deploy(app_dir: Text, dargs: DeployArgs, app_files: Files, console: Conso
         out_dir: ".arvo/dist",
         skip_frontend?: ra.skip_frontend?,
         skip_checks?: false,
+        prerender?: false,
         dry_run?: false,
         emit_script?: false,
         help?: false
@@ -1494,6 +1555,15 @@ test "DeployCmd parses path deps, rewrites vendor mo.toml, scaffolds systemd, an
   c_build = Console.fake()
   assert run_build(".", ba, files, c_build) == 0
   assert (c_build.printed.first or "").contains?("\"out_dir\":\"dist/out\"")
+
+  assert parse_build_args(["--out", "dist/ssr", "--prerender", "--emit-script"]) is Ok(pre_ba) and
+    pre_ba.prerender?
+  c_pre = Console.fake()
+  assert run_build(".", pre_ba, files, c_pre) == 0
+  pre_script = c_pre.printed.first or ""
+  assert pre_script.contains?("vite build --ssr")
+  assert pre_script.contains?("ARVO_PRERENDER_OUT")
+  assert pre_script.contains?("prerender")
 
   assert parse_deploy_args(["--bootstrap-env", "--emit-script"]) is Ok(dep_emit)
   c_dep = Console.fake()

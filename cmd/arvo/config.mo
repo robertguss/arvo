@@ -436,6 +436,26 @@ fn parse(toml_text: Text) : Result(ArvoConfig, Text)
         parsed_ref = (try unquote_string(val)).trim
         cfg.base_ref = if parsed_ref.empty?: None else: Some(parsed_ref)
       end
+    else if section == "seo"
+      if key == "prerender_routes"
+        routes = try parse_string_list(val)
+        for r in routes
+          if not r.starts_with?("/") or r.contains?("..") or r.contains?("\\")
+            return Error(
+              "[seo].prerender_routes entries must start with '/' and omit '..' (got '#{r}')"
+            )
+          end
+        end
+        cfg.prerender_routes = routes
+      else if key == "prerender_out"
+        out = (try unquote_string(val)).trim
+        if out.empty? or out.starts_with?("/") or out.contains?("..") or out.contains?("\\")
+          return Error("[seo].prerender_out must be a non-empty relative path without '..'")
+        end
+        cfg.prerender_out = out
+      else
+        return Error("unknown config key '#{key}' in [seo]")
+      end
     else if section == "testing.tamper_protected"
       if key == "globs"
         custom_globs = try parse_string_list(val)
@@ -692,4 +712,16 @@ test "Config parses Spec 4.2 arvo.toml with multiline arrays, viewports, comment
   assert parse("[deploy]\nport = 70000\n") is Error(_)
   assert parse("[deploy]\ndb = \"postgres\"\n") is Error(_)
   assert parse("[backup]\npath_style = maybe\n") is Error(_)
+
+  seo_toml = """
+    [seo]
+    prerender_routes = ["/", "/pricing", "/docs/intro"]
+    prerender_out = "public/prerendered"
+    """
+  assert parse(seo_toml) is Ok(seo_cfg)
+  assert seo_cfg.prerender_routes == ["/", "/pricing", "/docs/intro"]
+  assert seo_cfg.prerender_out == "public/prerendered"
+  assert parse("[seo]\nprerender_routes = [\"../secret\"]\n") is Error(_)
+  assert parse("[seo]\nprerender_out = \"/etc/passwd\"\n") is Error(_)
+  assert parse("[seo]\nunknown_key = \"x\"\n") is Error(_)
 end

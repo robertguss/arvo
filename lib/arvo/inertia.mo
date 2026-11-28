@@ -18,6 +18,8 @@ render,
 render_with_status,
 render_with_nonce,
 render_with_status_and_nonce,
+render_with_prerendered_body,
+load_prerendered_body,
 render_page,
 render_page_with_status,
 render_page_with_nonce,
@@ -395,7 +397,12 @@ fn render_asset_tags(cfg: InertiaConfig) : Text
   render_asset_tags_with_nonce(cfg, None)
 end
 
-fn render_html_shell_with_nonce(cfg: InertiaConfig, page_json_text: Text, nonce: Option(Text)) : Text
+fn render_html_shell_with_body(
+  cfg: InertiaConfig,
+  page_json_text: Text,
+  nonce: Option(Text),
+  body_html: Text
+) : Text
   escaped_title = escape_html(cfg.app_title)
   escaped_page = escape_html(page_json_text)
   assets = render_asset_tags_with_nonce(cfg, nonce)
@@ -410,24 +417,61 @@ fn render_html_shell_with_nonce(cfg: InertiaConfig, page_json_text: Text, nonce:
     "  #{assets}",
     "</head>",
     "<body>",
-    "  <div id=\"app\" data-page=\"#{escaped_page}\"></div>",
+    "  <div id=\"app\" data-page=\"#{escaped_page}\">#{body_html}</div>",
     "</body>",
     "</html>"
   ].join("\n")
+end
+
+fn render_html_shell_with_nonce(cfg: InertiaConfig, page_json_text: Text, nonce: Option(Text)) : Text
+  render_html_shell_with_body(cfg, page_json_text, nonce, "")
 end
 
 fn render_html_shell(cfg: InertiaConfig, page_json_text: Text) : Text
   render_html_shell_with_nonce(cfg, page_json_text, None)
 end
 
-fn render_with_status_inner(
+fn prerender_slug_candidates(route_path: Text) : List(Text)
+  clean_q = (route_path.split("?").first or route_path).trim
+  return [] if not clean_q.starts_with?("/") or
+    clean_q.starts_with?("//") or
+    clean_q.contains?("..") or
+    clean_q.contains?("\\") or
+    clean_q.contains?("\u{0}")
+  trimmed = (clean_q.drop_prefix("/") or "").trim
+  slug = (trimmed.drop_suffix("/") or trimmed).trim
+  if slug.empty?
+    ["index.html"]
+  else
+    segs = slug.split("/")
+    bad? = segs.any?(fn(s) s.empty? or s == "." or s == ".." or s.starts_with?(".") end)
+    return [] if bad?
+    ["#{slug}.html", "#{slug}/index.html"]
+  end
+end
+
+## Loads a pre-rendered HTML body fragment from `dir` for `route_path` (rejecting path traversal).
+fn load_prerendered_body(rf: ReadFiles, dir: Text, route_path: Text) : Option(Text)
+  clean_dir = (dir.trim.drop_suffix("/") or dir.trim)
+  return None if clean_dir.empty? or clean_dir.contains?("..") or clean_dir.contains?("\\")
+  for rel in prerender_slug_candidates(route_path)
+    full = "#{clean_dir}/#{rel}"
+    if rf.read_text(full) is Ok(html)
+      return Some(html)
+    end
+  end
+  None
+end
+
+fn render_with_status_inner_body(
   req: Api.Request,
   cfg: InertiaConfig,
   status: Int,
   component: Text,
   props: Map(Text, Json),
   shared: Map(Text, Json),
-  nonce: Option(Text)
+  nonce: Option(Text),
+  body_html: Text
 ) : Api.Response
   var merged = shared
   for (k, v) in props
@@ -446,9 +490,35 @@ fn render_with_status_inner(
       "application/json; charset=utf-8"
     ).with_header("X-Inertia", "true").with_header("Vary", "X-Inertia")
   else
-    html = render_html_shell_with_nonce(cfg, page_obj.to_text, nonce)
+    html = render_html_shell_with_body(cfg, page_obj.to_text, nonce, body_html)
     Api.html_response(status, html).with_header("Vary", "X-Inertia")
   end
+end
+
+fn render_with_status_inner(
+  req: Api.Request,
+  cfg: InertiaConfig,
+  status: Int,
+  component: Text,
+  props: Map(Text, Json),
+  shared: Map(Text, Json),
+  nonce: Option(Text)
+) : Api.Response
+  render_with_status_inner_body(req, cfg, status, component, props, shared, nonce, "")
+end
+
+## Renders an Inertia v2 response injecting `prerender_body_html` inside `#app` for initial non-XHR loads.
+fn render_with_prerendered_body(
+  req: Api.Request,
+  cfg: InertiaConfig,
+  status: Int,
+  component: Text,
+  props: Map(Text, Json),
+  shared: Map(Text, Json),
+  nonce: Option(Text),
+  prerender_body_html: Text
+) : Api.Response
+  render_with_status_inner_body(req, cfg, status, component, props, shared, nonce, prerender_body_html)
 end
 
 ## Renders an Inertia v2 response with explicit HTTP `status` and optional CSP `nonce` on `<script>` tags.
@@ -993,4 +1063,63 @@ test "render_with_nonce and render_page_with_nonce inject escaped CSP nonces on 
   )
   assert xhr_res.status == 200
   assert xhr_res.header("X-Inertia") == Some("true")
+end
+
+test "render_with_prerendered_body and load_prerendered_body inject SSR HTML and reject traversal"
+  prod_cfg = InertiaConfig(
+    app_title: "SsrApp",
+    version: "v1",
+    vite_dev_url: None,
+    entry_js: "/assets/main.js",
+    entry_css: [],
+    head_extra: ""
+  )
+  files = Files.in_memory({
+    "public/prerender/index.html": "<main>Home SSR</main>",
+    "public/prerender/docs/intro.html": "<article>Intro SSR</article>",
+    "public/prerender/guide/index.html": "<section>Guide Index</section>",
+    "secret.html": "<p>secret</p>"
+  }).read_only
+
+  assert load_prerendered_body(files, "public/prerender/", "/") == Some("<main>Home SSR</main>")
+  assert load_prerendered_body(files, "public/prerender", "/docs/intro?tab=1") ==
+    Some("<article>Intro SSR</article>")
+  assert load_prerendered_body(files, "public/prerender", "/guide/") ==
+    Some("<section>Guide Index</section>")
+  assert load_prerendered_body(files, "public/prerender", "/missing") == None
+  assert load_prerendered_body(files, "public/prerender", "/../secret") == None
+  assert load_prerendered_body(files, "public/prerender", "//evil.com/x") == None
+  assert load_prerendered_body(files, "public/prerender", "/.env") == None
+  assert load_prerendered_body(files, "../public/prerender", "/") == None
+  assert load_prerendered_body(files, "", "/") == None
+
+  ssr_body = load_prerendered_body(files, "public/prerender", "/") or ""
+  html_res = render_with_prerendered_body(
+    Api.get("/"),
+    prod_cfg,
+    200,
+    "Home",
+    {"title": Json.String("Welcome")},
+    {},
+    Some("ssrNonce"),
+    ssr_body
+  )
+  assert html_res.status == 200
+  assert html_res.header("Vary") == Some("X-Inertia")
+  assert html_res.text.contains?("<main>Home SSR</main></div>")
+  assert html_res.text.contains?("<script type=\"module\" nonce=\"ssrNonce\" src=\"/assets/main.js\"></script>")
+
+  xhr_res = render_with_prerendered_body(
+    Api.get("/").with_header("X-Inertia", "true"),
+    prod_cfg,
+    200,
+    "Home",
+    {"title": Json.String("Welcome")},
+    {},
+    Some("ssrNonce"),
+    ssr_body
+  )
+  assert xhr_res.status == 200
+  assert xhr_res.header("X-Inertia") == Some("true")
+  assert not xhr_res.text.contains?("<main>Home SSR</main>")
 end
