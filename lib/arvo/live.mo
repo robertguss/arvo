@@ -8,7 +8,10 @@ default_config,
 default_llm_relay_options,
 openai_relay_options,
 anthropic_relay_options,
+gemini_relay_options,
 raw_relay_options,
+ai_tool_event,
+ai_approval_event,
 user_topic,
 org_topic,
 resource_topic,
@@ -83,6 +86,39 @@ fn raw_relay_options() : LlmRelayOptions
     done_data: Some("{\"done\":true}"),
     error_event: Some("ai.error")
   )
+end
+
+## Upstream Gemini SSE relay options (`streamGenerateContent?alt=sse`, 30s chunk idle timeout).
+fn gemini_relay_options() : LlmRelayOptions
+  LlmRelayOptions(
+    mode: "raw",
+    idle_timeout_ms: 30000,
+    token_event: Some("ai.token"),
+    done_event: Some("ai.done"),
+    done_data: Some("{\"done\":true}"),
+    error_event: Some("ai.error")
+  )
+end
+
+## Formats a structured `(Some("ai.tool"), data_json)` SSE frame tuple for agent tool lifecycle updates.
+fn ai_tool_event(call_id: Text, name: Text, status: Text, payload: Json) : (Option(Text), Text)
+  obj = Json.Object({
+    "call_id": Json.String(clean_segment(call_id)),
+    "name": Json.String(clean_segment(name)),
+    "status": Json.String(clean_segment(status)),
+    "payload": payload
+  })
+  (Some("ai.tool"), obj.to_text)
+end
+
+## Formats a structured `(Some("ai.approval"), data_json)` SSE frame tuple when an agent stages a speculative world.
+fn ai_approval_event(world_id: Text, action: Text, summary: Text) : (Option(Text), Text)
+  obj = Json.Object({
+    "world_id": Json.String(clean_segment(world_id)),
+    "action": Json.String(clean_segment(action)),
+    "summary": Json.String(clean_segment(summary))
+  })
+  (Some("ai.approval"), obj.to_text)
 end
 
 ## Default upstream LLM relay options (OpenAI SSE token transform, 30s chunk idle timeout).
@@ -298,4 +334,18 @@ test "Arvo.Live streams topics with Last-Event-ID, publishes Inertia reloads, an
     raw_relay_options()
   )
   assert Api.sse_relay_spec(raw_res) is Some(rr) and rr.mode == "raw"
+
+  gem_res = relay_llm_stream(
+    "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse",
+    [("x-goog-api-key", "tok")],
+    Json.Object({}),
+    [
+      ai_tool_event("call_1", "bills.pay", "ok", Json.Object({"id": Json.int(7)})),
+      ai_approval_event("w_9", "bills.pay", "Pay bill 7 ($42.00)")
+    ],
+    gemini_relay_options()
+  )
+  assert gem_res.text.contains?("event: ai.tool")
+  assert gem_res.text.contains?("event: ai.approval")
+  assert gem_res.text.contains?("w_9")
 end

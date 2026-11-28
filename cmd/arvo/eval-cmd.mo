@@ -1,0 +1,340 @@
+## `arvo eval` CLI runner for deterministic AI eval suites built with `Arvo.Testing.Eval`.
+## Executes `.mo` eval files under `--suite` (default `tests/evals`) via `mo test --json`,
+## aggregates pass/fail counts plus any `.arvo/evidence/eval-report.json`, and prints text or JSON.
+module EvalCmd
+expose EvalArgs(..),
+EvalFileOutcome(..),
+EvalSummary(..),
+eval_usage,
+parse_eval_args,
+discover_eval_files,
+summary_to_json,
+evaluate_suite,
+run_eval_cmd
+use Command
+use Dossier
+use Json
+
+## Parsed CLI flags for `arvo eval`.
+struct EvalArgs
+  suite: Option(Text)
+  json?: Bool
+  help?: Bool
+end
+
+## Outcome of a single `.mo` eval file executed by `mo test --json`.
+struct EvalFileOutcome
+  path: Text
+  passed: Int
+  failed: Int
+  errors: Int
+  ok?: Bool
+  detail: Text
+end
+
+## Aggregated summary across an eval suite run.
+struct EvalSummary
+  suite_path: Text
+  files_checked: Int
+  passed: Int
+  failed: Int
+  errors: Int
+  ok?: Bool
+  outcomes: List(EvalFileOutcome)
+  report_present?: Bool
+  report: Option(Json)
+end
+
+## Usage text for `arvo eval`.
+fn eval_usage() : Text
+  """
+    usage: arvo eval [--app DIR] [--suite PATH] [--json]
+
+    Runs deterministic Arvo.Testing.Eval suites (`mo test --json`) across a directory or file.
+
+    Flags:
+      --suite PATH   Directory or single .mo eval file (default: tests/evals)
+      --json         Emit structured JSON summary
+      -h, --help     Show this help
+    """
+end
+
+fn trim_trailing_slashes(raw: Text) : Text
+  var s = raw.trim
+  while s.chars.size > 1 and s.ends_with?("/")
+    s = Text.from_chars(s.chars.take(s.chars.size - 1))
+  end
+  if s.empty?: "tests/evals" else: s
+end
+
+fn need_flag_val(args: List(Text), idx: Int, flag: Text) : Result(Text, Text)
+  v = args.get(idx + 1) or ""
+  if v.empty? or v.starts_with?("-")
+    Error("`#{flag}` requires a value. Run `arvo eval --help`.")
+  else
+    Ok(v)
+  end
+end
+
+## Parses arguments after `arvo eval`.
+fn parse_eval_args(rest: List(Text)) : Result(EvalArgs, Text)
+  var suite = None
+  var json? = false
+  var i = 0
+  while i < rest.size
+    a = rest.get(i) or ""
+    if a == "--help" or a == "-h"
+      return Ok(EvalArgs(suite: suite, json?: json?, help?: true))
+    else if a == "--json"
+      json? = true
+    else if a == "--suite"
+      suite = Some(try need_flag_val(rest, i, "--suite"))
+      i += 1
+    else if not a.starts_with?("-") and suite is None
+      suite = Some(a)
+    else
+      return Error("unknown argument '#{a}' for `arvo eval`. Run `arvo eval --help`.")
+    end
+    i += 1
+  end
+  Ok(EvalArgs(suite: suite, json?: json?, help?: false))
+end
+
+## Discovers `.mo` eval files from a single path or directory walk (sorted deterministically).
+fn discover_eval_files(files: ReadFiles, raw_suite: Text) : List(Text)
+  clean = trim_trailing_slashes(raw_suite)
+  if clean.ends_with?(".mo")
+    return if files.exists?(clean): [clean] else: []
+  end
+  case files.walk(clean)
+    Error(_): []
+    Ok(ents):
+      ents.filter_map(fn(ent)
+        if ent.kind is File and ent.name.ends_with?(".mo")
+          Some("#{clean}/#{ent.name}")
+        else
+          None
+        end
+      end).sort
+  end
+end
+
+fn resolve_suite_path(_files: ReadFiles, explicit: Option(Text)) : Text
+  if explicit is Some(p)
+    trim_trailing_slashes(p)
+  else
+    "tests/evals"
+  end
+end
+
+fn load_eval_report(files: ReadFiles) : (Bool, Option(Json))
+  case files.read_text(".arvo/evidence/eval-report.json")
+    Error(_): (false, None)
+    Ok(raw):
+      case Json.parse(raw)
+        Ok(j): (true, Some(j))
+        Error(_): (true, None)
+      end
+  end
+end
+
+fn outcome_to_json(o: EvalFileOutcome) : Json
+  Json.Object({
+    "path": Json.String(o.path),
+    "passed": Json.int(o.passed),
+    "failed": Json.int(o.failed),
+    "errors": Json.int(o.errors),
+    "ok?": Json.Boolean(o.ok?),
+    "detail": Json.String(o.detail)
+  })
+end
+
+fn summary_to_json(s: EvalSummary) : Json
+  var fields = {
+    "suite_path": Json.String(s.suite_path),
+    "files_checked": Json.int(s.files_checked),
+    "passed": Json.int(s.passed),
+    "failed": Json.int(s.failed),
+    "errors": Json.int(s.errors),
+    "ok?": Json.Boolean(s.ok?),
+    "report_present?": Json.Boolean(s.report_present?),
+    "outcomes": Json.Array(s.outcomes.map(outcome_to_json))
+  }
+  if s.report is Some(r)
+    fields = fields.set("report", r)
+  end
+  Json.Object(fields)
+end
+
+## Runs `arvo eval` across discovered `.mo` eval files and prints text or JSON results.
+fn evaluate_suite(args: EvalArgs, files: Files, cmd: Command) : EvalSummary
+  rf = files.read_only
+  suite_path = resolve_suite_path(rf, args.suite)
+  targets = discover_eval_files(rf, suite_path)
+  if targets.empty?
+    return EvalSummary(
+      suite_path: suite_path,
+      files_checked: 0,
+      passed: 0,
+      failed: 0,
+      errors: 1,
+      ok?: false,
+      outcomes: [],
+      report_present?: false,
+      report: None
+    )
+  end
+
+  var outcomes = []
+  var total_passed = 0
+  var total_failed = 0
+  var total_errors = 0
+  var all_ok? = true
+
+  for p in targets
+    case cmd.run("mo", ["test", "--json", p], 120.seconds)
+      Error(err):
+        all_ok? = false
+        total_errors += 1
+        outcomes = outcomes.append(
+          EvalFileOutcome(
+            path: p,
+            passed: 0,
+            failed: 0,
+            errors: 1,
+            ok?: false,
+            detail: "failed to execute `mo test`: #{err}"
+          )
+        )
+      Ok(out):
+        s = Dossier.parse_mo_test_json(out.stdout)
+        fails = s.failed + s.stopped
+        ok_one? = out.ok? and fails == 0 and s.errors == 0 and s.passed > 0
+        if not ok_one?
+          all_ok? = false
+        end
+        total_passed += s.passed
+        total_failed += fails
+        total_errors += s.errors
+        outcomes = outcomes.append(
+          EvalFileOutcome(
+            path: p,
+            passed: s.passed,
+            failed: fails,
+            errors: s.errors,
+            ok?: ok_one?,
+            detail: "#{s.passed} passed, #{fails} failed, #{s.errors} error(s)"
+          )
+        )
+    end
+  end
+
+  (rep_present?, rep_json) = load_eval_report(rf)
+  final_ok? = all_ok? and total_passed > 0
+  EvalSummary(
+    suite_path: suite_path,
+    files_checked: targets.size,
+    passed: total_passed,
+    failed: total_failed,
+    errors: total_errors,
+    ok?: final_ok?,
+    outcomes: outcomes,
+    report_present?: rep_present?,
+    report: rep_json
+  )
+end
+
+## Runs `arvo eval` across discovered `.mo` eval files and prints text or JSON results.
+fn run_eval_cmd(
+  args: EvalArgs,
+  files: Files,
+  cmd: Command,
+  _clock: Clock,
+  console: Console
+) : Int
+  if args.help?
+    console.print(eval_usage())
+    return 0
+  end
+
+  summary = evaluate_suite(args, files, cmd)
+  if summary.files_checked == 0
+    msg = "no .mo eval files found under #{summary.suite_path}"
+    if args.json?
+      console.print(summary_to_json(summary).to_text)
+    else
+      console.error("arvo eval: #{msg}")
+    end
+    return 1
+  end
+
+  if args.json?
+    console.print(summary_to_json(summary).to_text)
+  else
+    for o in summary.outcomes
+      status = if o.ok?: "PASS" else: "FAIL"
+      console.print("  [#{status}] #{o.path}: #{o.detail}")
+    end
+    console.print(
+      "arvo eval (#{summary.suite_path}): #{summary.passed} passed, #{summary.failed} failed, #{summary.errors} error(s)"
+    )
+  end
+  if summary.ok?: 0 else: 1
+end
+
+test "arvo eval discovers suites, executes mo test --json, and reports pass/fail accurately"
+  assert parse_eval_args(["--help"]) == Ok(EvalArgs(suite: None, json?: false, help?: true))
+  assert parse_eval_args(["--suite", "tests/evals", "--json"]) == Ok(
+    EvalArgs(suite: Some("tests/evals"), json?: true, help?: false)
+  )
+  assert parse_eval_args(["--bogus"]) is Error(_)
+
+  files = Files.in_memory({
+    "tests/evals/rag-eval.mo": "test \"rag\"\n  assert true\nend\n",
+    ".arvo/evidence/eval-report.json": "{\"suite\":\"rag\",\"passed\":2,\"failed\":0}"
+  })
+  t0 = Time.parse("2026-11-28T03:00:00Z") or stop "t0"
+  pass_ndjson = "{\"record\":\"result\",\"outcome\":\"passed\"}\n{\"record\":\"result\",\"outcome\":\"passed\"}\n{\"record\":\"totals\",\"passed\":2,\"failed\":0,\"stopped\":0,\"errors\":0}\n"
+  cmd_ok = Command.fake(
+    Command.replies([
+      (Command.spec("mo", ["test", "--json", "tests/evals/rag-eval.mo"]), Command.ok_output(pass_ndjson))
+    ])
+  )
+  c_json = Console.fake()
+  assert run_eval_cmd(
+    EvalArgs(suite: None, json?: true, help?: false),
+    files,
+    cmd_ok,
+    Clock.fixed(t0),
+    c_json
+  ) ==
+    0
+  printed = c_json.printed.first or ""
+  assert printed.contains?("\"ok?\":true") and printed.contains?("\"passed\":2") and printed.contains?(
+    "\"report_present?\":true"
+  )
+
+  fail_ndjson = "{\"record\":\"totals\",\"passed\":0,\"failed\":1,\"stopped\":0,\"errors\":0}\n"
+  cmd_fail = Command.fake(
+    Command.replies([
+      (Command.spec("mo", ["test", "--json", "tests/evals/rag-eval.mo"]), Command.output(1, fail_ndjson, ""))
+    ])
+  )
+  assert run_eval_cmd(
+    EvalArgs(suite: Some("tests/evals/rag-eval.mo"), json?: false, help?: false),
+    files,
+    cmd_fail,
+    Clock.fixed(t0),
+    Console.fake()
+  ) ==
+    1
+
+  assert run_eval_cmd(
+    EvalArgs(suite: Some("tests/missing"), json?: false, help?: false),
+    files,
+    cmd_ok,
+    Clock.fixed(t0),
+    Console.fake()
+  ) ==
+    1
+end

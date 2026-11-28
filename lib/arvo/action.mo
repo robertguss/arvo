@@ -20,6 +20,7 @@ with_rate_limit,
 with_audit_action,
 with_live_topics,
 with_reload_props,
+with_approval_required,
 to_mcp_tool,
 to_openapi_operation,
 authorize,
@@ -31,6 +32,7 @@ inertia_error,
 json_success,
 json_error,
 mcp_success,
+mcp_pending_approval,
 mcp_error
 use Api
 use Arvo.Changeset
@@ -60,6 +62,8 @@ struct ActionSpec(I)
   audit_action: Option(Text)
   live_topics: List(Text)
   reload_props: List(Text)
+  approval_required?: Bool
+  approval_ttl_seconds: Option(Int)
   validate: fn(I) : Changeset.Changeset(I)
 end
 
@@ -110,6 +114,8 @@ fn define(name: Text, description: Text, validate: fn(I) : Changeset.Changeset(I
     audit_action: audit_name,
     live_topics: [],
     reload_props: [],
+    approval_required?: false,
+    approval_ttl_seconds: None,
     validate: validate
   )
 end
@@ -216,6 +222,14 @@ fn with_reload_props(spec: ActionSpec(I), props: List(Text)) : ActionSpec(I)
   next
 end
 
+## Marks `spec` as requiring human-in-the-loop approval before landing, with an optional TTL.
+fn with_approval_required(spec: ActionSpec(I), ttl_seconds: Option(Int)) : ActionSpec(I)
+  var next = spec
+  next.approval_required? = true
+  next.approval_ttl_seconds = ttl_seconds
+  next
+end
+
 ## Projects `spec` into an `Arvo.Mcp.ToolDef` preserving schema and `readOnlyHint`.
 fn to_mcp_tool(spec: ActionSpec(I)) : Mcp.ToolDef
   Mcp.ToolDef(
@@ -247,6 +261,12 @@ fn to_openapi_operation(spec: ActionSpec(I), method: Text, path: Text) : Json
   end
   if spec.require_mfa?
     op = op.set("x-arvo-mfa", Json.Boolean(true))
+  end
+  if spec.approval_required?
+    op = op.set("x-arvo-approval-required", Json.Boolean(true))
+  end
+  if spec.approval_ttl_seconds is Some(ttl)
+    op = op.set("x-arvo-approval-ttl-seconds", Json.int(ttl))
   end
   Json.Object(op)
 end
@@ -496,6 +516,26 @@ fn mcp_success(
   attach_live(res, spec, extra_topics)
 end
 
+## Shapes an MCP response indicating an agent action is staged pending human approval.
+fn mcp_pending_approval(
+  spec: ActionSpec(I),
+  id: Mcp.RpcId,
+  approval_id: Text,
+  summary_text: Text
+) : Api.Response
+  payload = Json.Object({
+    "status": Json.String("pending_approval"),
+    "approval_id": Json.String(approval_id),
+    "action": Json.String(spec.name),
+    "summary": Json.String(summary_text)
+  })
+  var res = Mcp.tool_ok(id, "Pending approval (#{approval_id}): #{summary_text}", Some(payload))
+  for t in merged_topics(spec, ["approvals"])
+    res = Sse.publish_json(res, t, "ai.approval", payload)
+  end
+  res
+end
+
 ## Shapes an `ActionError` into an MCP tool-level JSON-RPC `isError: true` response.
 fn mcp_error(id: Mcp.RpcId, err: ActionError) : Api.Response
   Mcp.tool_error(id, error_to_text(err))
@@ -634,6 +674,17 @@ test "Arvo.Action defines unified schema, enforces Policy gates fail-closed, and
   assert mcp_error(Mcp.IdInt(2), Forbidden(reason: "mfa_required")).text.contains?(
     "\"isError\":true"
   )
+  approved_spec = spec.with_approval_required(Some(300))
+  assert approved_spec.approval_required?
+  assert approved_spec.approval_ttl_seconds == Some(300)
+  approved_op = to_openapi_operation(approved_spec, "post", "/bills/pay").to_text
+  assert approved_op.contains?("\"x-arvo-approval-required\":true")
+  assert approved_op.contains?("\"x-arvo-approval-ttl-seconds\":300")
+  m_pend = mcp_pending_approval(approved_spec, Mcp.IdInt(9), "apr_1", "Pay bill 7 ($42)")
+  assert m_pend.status == 200 and m_pend.text.contains?("pending_approval") and m_pend.text.contains?(
+    "apr_1"
+  )
+  assert Sse.published_events(m_pend).size == 2
   i_unauth = inertia_error(Unauthenticated, Api.get("/bills"), rng, kr, cfg, "/bills", "/login")
   assert i_unauth.header("Location") == Some("/login")
 end

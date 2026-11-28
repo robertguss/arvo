@@ -15,6 +15,7 @@ use DevCmd
 use DoctorCmd
 use Dossier
 use DossierHtml
+use EvalCmd
 use FrontendCheck
 use GenCmd
 use Json
@@ -35,6 +36,7 @@ enum CliCmd
   RunStatechartCmd(args: StatechartCmd.StatechartArgs)
   RunReplayCmd(sub: ReplayCmd.ReplayCmdArgs)
   RunBenchCmd(args: Bench.BenchArgs)
+  RunEvalCmd(args: EvalCmd.EvalArgs)
   RunDossierCmd(open?: Bool)
   RunLogCmd(phase: Text, decision: Text, why: Text, evidence: Text, result: Text)
   RunNewCmd(args: NewCmd.NewArgs)
@@ -113,6 +115,7 @@ fn usage(topic: Option(Text)) : Text
     Some("statechart"): StatechartCmd.statechart_usage()
     Some("replay"): ReplayCmd.replay_usage()
     Some("bench"): Bench.bench_usage()
+    Some("eval"): EvalCmd.eval_usage()
     Some("dossier"): """
       usage: arvo dossier [--app DIR] [--open]
 
@@ -159,6 +162,7 @@ fn usage(topic: Option(Text)) : Text
         statechart [check|render] [--app DIR] [--out DIR]       Explore Jobs/Session/Auth statecharts, replay code, & check sync commits
         replay <capture|gen> [--app DIR] [flags]                Capture sanitized failure bundle or generate regression test
         bench --baseline-cmd A --candidate-cmd B [flags]        Alternating A/B/A/B benchmark with 7-question checklist
+        eval [--app DIR] [--suite PATH] [--json]                Run deterministic Arvo.Testing.Eval AI eval suites
         dossier [--app DIR] [--open]                            Render static HTML Verification Dossier & <150-word PR summary
         log [--app DIR] --phase P --decision D ...              Append sanitized row to .arvo/dossier/decisions.tsv
 
@@ -423,6 +427,16 @@ fn parse_args(args: List(Text)) : Result(CliCmd, Text)
           Ok(HelpCmd(topic: Some("bench")))
         else
           Ok(RunBenchCmd(args: ba))
+        end
+      Error(e): Error(e)
+    end
+  else if sub == "eval"
+    case EvalCmd.parse_eval_args(rest)
+      Ok(ea):
+        if ea.help?
+          Ok(HelpCmd(topic: Some("eval")))
+        else
+          Ok(RunEvalCmd(args: ea))
         end
       Error(e): Error(e)
     end
@@ -1472,6 +1486,7 @@ fn run_cli(
     RunStatechartCmd(args: sa): StatechartCmd.run_statechart_cmd(sa, app_files, cmd, env, console)
     RunReplayCmd(sub: r): ReplayCmd.run_replay_cmd(r, app_files, cmd, clock, env, console)
     RunBenchCmd(args: ba): Bench.run_bench_cmd(ba, cmd, clock, console)
+    RunEvalCmd(args: ea): EvalCmd.run_eval_cmd(ea, app_files, cmd, clock, console)
     RunDossierCmd(open?: open?):
       cfg = case Config.load(app_files.read_only)
         Ok(c): c
@@ -1630,6 +1645,11 @@ test "parse_args handles all commands, help flags, and rejects unknown options c
   assert parse_args(["bench", "--bad"]) is Error(_)
   assert usage(Some("bench")).contains?("7-question")
   assert usage(None).contains?("bench")
+  assert parse_args(["eval", "--help"]) == Ok(HelpCmd(topic: Some("eval")))
+  assert parse_args(["eval", "--suite", "tests/evals", "--json"]) is Ok(RunEvalCmd(args: _))
+  assert parse_args(["eval", "--bad"]) is Error(_)
+  assert usage(Some("eval")).contains?("Arvo.Testing.Eval")
+  assert usage(None).contains?("eval")
 
   assert parse_args(["bogus"]) is Error(_)
   assert parse_args(["verify", "--tier", "bogus"]) is Error(_)
