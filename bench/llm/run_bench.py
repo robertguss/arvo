@@ -43,18 +43,42 @@ class BenchTask:
     buggy_first_mo: str
 
 
-def extract_fenced_mo(text: str) -> str:
-    m = re.search(r"```(?:mo|MO)?\s*\n(.*?)```", text, re.DOTALL)
-    if m:
-        return m.group(1).strip() + "\n"
-    blocks = re.findall(r"```[A-Za-z0-9_-]*\s*\n(.*?)```", text, re.DOTALL)
+def strip_thinking(text: str) -> str:
+    cleaned = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL | re.IGNORECASE)
+    if re.search(r"</think>", cleaned, flags=re.IGNORECASE):
+        cleaned = re.split(r"</think>", cleaned, flags=re.IGNORECASE)[-1]
+    m_open = re.search(r"<think>", cleaned, flags=re.IGNORECASE)
+    if m_open:
+        prefix = cleaned[: m_open.start()]
+        cleaned = prefix if prefix.strip() else ""
+    return cleaned
+
+
+def _extract_from_candidate(candidate: str) -> str | None:
+    mo_blocks = re.findall(r"```(?:mo|MO)\s*\n(.*?)```", candidate, re.DOTALL)
+    if mo_blocks:
+        return mo_blocks[-1].strip() + "\n"
+    blocks = re.findall(r"```[A-Za-z0-9_-]*\s*\n(.*?)```", candidate, re.DOTALL)
     if blocks:
         longest = max(blocks, key=len)
         return longest.strip() + "\n"
-    stripped = text.strip()
-    if stripped.startswith("##") or stripped.startswith("module "):
+    stripped = candidate.strip()
+    if stripped.startswith("##") or re.search(r"(?m)^module\s+", stripped):
         return stripped + "\n"
-    return stripped + ("\n" if stripped else "")
+    return None
+
+
+def extract_fenced_mo(text: str) -> str:
+    cleaned = strip_thinking(text)
+    if cleaned.strip():
+        found = _extract_from_candidate(cleaned)
+        if found is not None:
+            return found
+    found_raw = _extract_from_candidate(text)
+    if found_raw is not None:
+        return found_raw
+    fallback = cleaned.strip() or text.strip()
+    return fallback + ("\n" if fallback else "")
 
 
 def extract_error_codes(output: str) -> list[str]:
@@ -820,29 +844,43 @@ def call_llm(
     timeout: int,
     task: BenchTask,
     turn_idx: int,
+    reasoning_effort: str = "",
+    max_tokens: int = 0,
 ) -> tuple[str, int, int]:
     if provider == "mock-golden":
         return f"```mo\n{task.golden_mo}```", 1200, 450
     if provider == "mock-heal":
-        code = task.buggy_first_mo if turn_idx == 1 else task.golden_mo
-        return f"```mo\n{code}```", 1200, 420
+        if turn_idx == 1:
+            return f"```mo\n{task.buggy_first_mo}```", 1200, 420
+        return (
+            "<think>\nDraft snippet to ignore:\n```mo\nmodule DecoyDraft\n```\n</think>\n\n"
+            f"```mo\n{task.golden_mo}```",
+            1200,
+            420,
+        )
 
     if provider == "openai":
         url = base_url.rstrip("/") + "/chat/completions"
-        payload = json.dumps(
-            {
-                "model": model,
-                "messages": messages,
-                "temperature": temperature,
-            }
-        ).encode("utf-8")
+        req_body: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "temperature": temperature,
+        }
+        if reasoning_effort:
+            req_body["reasoning_effort"] = reasoning_effort
+        if max_tokens > 0:
+            req_body["max_tokens"] = max_tokens
+        payload = json.dumps(req_body).encode("utf-8")
         headers = {"Content-Type": "application/json"}
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
         req = urllib.request.Request(url, data=payload, headers=headers, method="POST")
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-        content = body["choices"][0]["message"]["content"]
+        msg = body["choices"][0]["message"]
+        content = msg.get("content") or ""
+        if not content.strip():
+            content = msg.get("reasoning_content") or msg.get("reasoning") or msg.get("thinking") or ""
         usage = body.get("usage") or {}
         return content, int(usage.get("prompt_tokens", 0)), int(usage.get("completion_tokens", 0))
 
@@ -853,7 +891,7 @@ def call_llm(
         payload = json.dumps(
             {
                 "model": model,
-                "max_tokens": 4096,
+                "max_tokens": max_tokens if max_tokens > 0 else 8192,
                 "temperature": temperature,
                 "system": "\n\n".join(system_parts),
                 "messages": chat_msgs,
@@ -1037,6 +1075,8 @@ def run_single_task(
                 args.timeout,
                 task,
                 turn_idx,
+                reasoning_effort=args.reasoning_effort,
+                max_tokens=args.max_tokens,
             )
         except Exception as exc:
             last_stage = "llm_error"
@@ -1045,7 +1085,7 @@ def run_single_task(
 
         total_in += pt
         total_out += ct
-        messages.append({"role": "assistant", "content": reply_text})
+        messages.append({"role": "assistant", "content": strip_thinking(reply_text).strip() or reply_text})
         code = extract_fenced_mo(reply_text)
 
         passed, fail_stage, detail, codes = grade_attempt(
@@ -1102,11 +1142,12 @@ def run_single_task(
 
 def render_markdown_report(args: argparse.Namespace, rows: list[dict[str, Any]]) -> str:
     model_lbl = args.model or args.provider
+    effort_hdr = f" · **Reasoning effort:** `{args.reasoning_effort}`" if args.reasoning_effort else ""
     lines = [
         f"# Arvo LLM Benchmark Report — `{args.provider}` (`{model_lbl}`)",
         "",
         f"- **Timestamp (UTC):** {dt.datetime.now(dt.timezone.utc).isoformat()}",
-        f"- **Base URL:** `{args.base_url}` · **Max repairs:** `{args.max_repairs}`",
+        f"- **Base URL:** `{args.base_url}` · **Max repairs:** `{args.max_repairs}`{effort_hdr}",
         "",
         "| Mode | Task | Outcome | 1st Pass | Turns | Tokens (in/out) | Latency | Cost (USD) | Errors Seen |",
         "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
@@ -1160,6 +1201,23 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--max-repairs", type=int, default=3)
     p.add_argument("--timeout", type=int, default=180)
     p.add_argument("--temperature", type=float, default=0.1)
+    p.add_argument(
+        "--reasoning-effort",
+        choices=["", "none", "low", "medium", "high", "max"],
+        default="",
+        help="Pass reasoning_effort to OpenAI-compatible endpoints (e.g. Ollama Qwen3.5/3.6/3.8: none|low|medium|high|max)",
+    )
+    p.add_argument(
+        "--no-think",
+        action="store_true",
+        help="Shorthand for --reasoning-effort none (disables thinking on Qwen3.5/3.6/3.8 Ollama endpoints)",
+    )
+    p.add_argument(
+        "--max-tokens",
+        type=int,
+        default=0,
+        help="Optional max_tokens override (0 = provider default on OpenAI, 8192 on Anthropic)",
+    )
     p.add_argument("--price-in", type=float, default=0.0, help="USD per 1M input tokens")
     p.add_argument("--price-out", type=float, default=0.0, help="USD per 1M output tokens")
     p.add_argument("--arvo-root", default="")
@@ -1168,6 +1226,8 @@ def parse_cli_args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--arvo-bin", default="")
     p.add_argument("--out-dir", default="")
     ns = p.parse_args(argv)
+    if ns.no_think:
+        ns.reasoning_effort = "none"
     if not ns.base_url:
         ns.base_url = "https://api.anthropic.com" if ns.provider == "anthropic" else "http://127.0.0.1:11434/v1"
     if ns.provider in ("openai", "anthropic") and not ns.model:

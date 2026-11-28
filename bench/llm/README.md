@@ -13,41 +13,60 @@ Requires **Python 3.9+** stdlib only (`0` third-party `pip` installs) and `mo` +
 3. **`task3_ai_eval` (`support-eval.mo`):** Structured `Ai.generate_object[TriageReply]` with `Network.fake_scripted`, micro-USD budget guard, and `arvo eval --json` capturing `"ok?":true` + `"report_present?":true`.
 4. **`task4_modb_rag_agent` (`agent-desk.mo`):** Governed `Arvo.Modb.Rag` clearance isolation (`public:docs` vs `secret:keys`) and `Arvo.Modb.AgentRuns` (`create_run` -> `step_once` -> `waiting_approval` -> `resume_with_tools` -> `completed`). Requires `MODB_PATH` / sibling `../modb` (skipped automatically if absent).
 
-Each task evaluates under `mo check`, `mo fix`, `mo test --json`, and task-specific gates, feeding `arvo guide --error` fixes automatically during the bounded repair loop (`--max-repairs 3`).
+Each task evaluates under `mo check`, `mo fix`, `mo test --json`, and task-specific gates, feeding `arvo guide --error` fixes automatically during the bounded repair loop (`--max-repairs 3`). The runner automatically strips `<think>...</think>` reasoning traces, falls back to `reasoning_content` when `content` is empty, selects the final fenced `mo` block, and supports `--reasoning-effort` / `--no-think` / `--max-tokens` for comparing thinking vs. fast non-thinking runs.
 
 ---
 
 ## Running on macOS
 
-### 1. Local Qwen on Ollama (`$0/mo`, 100% Private / Offline)
+### 1. Local Open-Weight Qwen Ladder on Ollama / MLX (`$0/mo`, 100% Private / Offline)
+
+Organized by Mac Unified Memory tier:
+
+| Mac Memory | Recommended Model | Architecture / Footprint | Command |
+| --- | --- | --- | --- |
+| **32–48 GB** (sweet spot) | `qwen3.8:27b-mlx` / `qwen3.8:27b` | 27B dense (3:1 Gated DeltaNet, ~18 GB weights) | `ollama pull qwen3.8:27b-mlx` |
+| **32–36 GB** (fast MoE) | `qwen3.6:35b-a3b` | 35B MoE / **3B active** (~22 GB Q4_K_M; 73.4 SWE-bench Verified) | `ollama pull qwen3.6:35b-a3b` |
+| **16–24 GB** (compact floor) | `qwen3.5:9b` · `qwen3.5:4b` | Compact Gated DeltaNet + vision + thinking | `ollama pull qwen3.5:9b` |
+| **64–128 GB+** (large MoE) | `qwen3-coder-next` · `qwen3.8-flash-next` · `qwen3.5:122b` | ~80B/3B active (~44–48 GB 4-bit) · 125B/6B active | `ollama pull qwen3-coder-next` |
 
 ```sh
 brew update && brew upgrade arvo
 
-# Pull candidate Qwen models
-ollama pull qwen2.5-coder:14b
-ollama pull qwen3-coder:30b
+# Pull the 32 GB Mac head-to-head pair
+ollama pull qwen3.8:27b-mlx
+ollama pull qwen3.6:35b-a3b
 
-# Run the arvo-guide benchmark
+# Compare Qwen3.8 dense (with low thinking effort) vs. Qwen3.6 sparse MoE
 python3 bench/llm/run_bench.py \
   --provider openai \
   --base-url http://127.0.0.1:11434/v1 \
-  --model qwen3-coder:30b \
+  --model qwen3.8:27b-mlx \
+  --reasoning-effort low \
   --mode arvo-guide
 
-# Run the 3-way ablation (`raw` vs `mo-guide` vs `arvo-guide`)
 python3 bench/llm/run_bench.py \
   --provider openai \
   --base-url http://127.0.0.1:11434/v1 \
-  --model qwen2.5-coder:14b \
+  --model qwen3.6:35b-a3b \
+  --reasoning-effort low \
+  --mode arvo-guide
+
+# 3-way ablation (`raw` vs `mo-guide` vs `arvo-guide`) on a compact 16 GB Mac with thinking disabled:
+ollama pull qwen3.5:9b
+python3 bench/llm/run_bench.py \
+  --provider openai \
+  --base-url http://127.0.0.1:11434/v1 \
+  --model qwen3.5:9b \
+  --no-think \
   --mode all
 ```
 
-*(For LM Studio or `mlx_lm.server`, simply change `--base-url http://127.0.0.1:1234/v1` or `http://127.0.0.1:8080/v1`.)*
+*(For LM Studio or `mlx_lm.server` e.g. `mlx-community/Qwen3-Coder-Next-4bit`, switch `--base-url` to `http://127.0.0.1:1234/v1` or `http://127.0.0.1:8080/v1`.)*
 
 ### 2. US-Hosted Open-Weight ZDR Providers
 
-Works with any US-hosted ZDR OpenAI-compatible API:
+Works with any US-hosted ZDR OpenAI-compatible API (e.g. Qwen3.6/3.8 open weights or hosted `Qwen4-Max` endpoints on Fireworks / Together; verify your exact provider model slug before running):
 
 ```sh
 export ZDR_API_KEY="..."
@@ -55,8 +74,8 @@ python3 bench/llm/run_bench.py \
   --provider openai \
   --base-url https://api.fireworks.ai/inference/v1 \
   --api-key-env ZDR_API_KEY \
-  --model accounts/fireworks/models/qwen3-coder-480b-a35b-instruct \
-  --price-in 0.45 --price-out 1.80 \
+  --model <provider-qwen3.8-or-qwen3.6-model-id> \
+  --price-in 2.00 --price-out 6.00 \
   --mode arvo-guide
 ```
 
