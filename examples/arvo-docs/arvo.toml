@@ -1,0 +1,13 @@
+[app]
+entry = "main.mo"
+
+[testing]
+public_routes = ["GET /", "GET /docs/:slug", "GET /api/search", "GET /sitemap.xml", "GET /robots.txt", "GET /healthz", "GET /readyz", "GET /metrics"]
+csrf_exempt_routes = []
+max_queries_per_get = 10
+
+[deploy]
+host = "arvo-docs.exe.xyz"
+service_name = "arvo-docs"
+port = 8080
+health_probes = ["GET /healthz=200", "GET /readyz=200"]

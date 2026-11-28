@@ -240,6 +240,8 @@ npm --prefix packages/arvo-react run typecheck && npm --prefix packages/arvo-rea
 - [SQLite Starter App Guide](examples/arvo-starter/README.md)
 - [MoDB Starter App Guide](examples/arvo-modb-starter/README.md)
 - [AI-First Starter App Guide](examples/arvo-ai-starter/README.md)
+- [Single-Binary Docs Site Example](examples/arvo-docs/README.md)
+- [IDE & Agent MCP Setup Guide](docs/mcp-setup.md)
 
 ## License
 

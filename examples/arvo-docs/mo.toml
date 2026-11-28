@@ -1,0 +1,8 @@
+[package]
+name = "arvo-docs"
+version = "0.4.0"
+
+[dependencies]
+arvo = { path = "../.." }
+arvo-modb = { path = "../../packages/arvo-modb" }
+modb = { path = "../../../modb" }

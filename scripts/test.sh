@@ -169,6 +169,10 @@ run_modb_suite() {
     "$MO" run "$arvo_root/cmd/arvo/main.mo" eval --app "$app_base/examples/arvo-ai-starter" --json >/dev/null
   )
   sh -n "$arvo_root/examples/arvo-ai-starter/scripts/mobrowse-e2e.sh"
+
+  echo "==> Checking and testing examples/arvo-docs via mo.toml path dependencies"
+  "$MO" check "$arvo_root/examples/arvo-docs/main.mo"
+  "$MO" test "$arvo_root/examples/arvo-docs/main.mo"
 }
 
 run_mobrowse_suite() {
