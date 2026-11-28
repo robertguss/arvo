@@ -22,6 +22,7 @@ struct NewArgs
   orgs?: Bool
   mcp?: Bool
   mobrowse?: Bool
+  ai?: Bool
   dir: Option(Text)
   arvo_path: Text
   modb_path: Text
@@ -70,10 +71,10 @@ end
 ## Usage text for `arvo new`.
 fn new_usage() : Text
   """
-    usage: arvo new <app-name> [--db modb|sqlite] [--auth full|allowlist|none] [--orgs] [--mcp] [--mobrowse] [flags]
+    usage: arvo new <app-name> [--db modb|sqlite] [--auth full|allowlist|none] [--orgs] [--mcp] [--mobrowse] [--ai] [flags]
 
     Scaffolds a complete, test-ready full-stack Arvo + Inertia v2 + React 19 application
-    with native Auth, Live SSE, Dev Dashboard (/__arvo), Feature Maps, and TypeScript contracts.
+    with native Auth, Live SSE, Dev Dashboard (/__arvo), Feature Maps, AGENTS.md, and TypeScript contracts.
 
     Flags:
       --db modb|sqlite          Database backend (default: modb)
@@ -81,6 +82,7 @@ fn new_usage() : Text
       --orgs                    Include multi-tenant workspace / organization creation
       --mcp                     Include Arvo.Action + POST /mcp JSON-RPC endpoint
       --mobrowse                Include MoBrowse zero-Chromium E2E + SEO test suite (test-mobrowse-e2e.mo)
+      --ai                      Include Arvo.Ai assistant module, AI eval suite, and Assistant page
       --dir PATH                Target directory (default: <app-name>)
       --arvo-path PATH          Path to Arvo repo in mo.toml (default: $ARVO_ROOT or ../arvo)
       --modb-path PATH          Path to MoDB repo in mo.toml (default: $MODB_PATH or ../modb)
@@ -130,6 +132,7 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
   var orgs? = false
   var mcp? = false
   var mobrowse? = false
+  var ai? = false
   var dir = None
   var arvo_path = "../arvo"
   var modb_path = "../modb"
@@ -151,6 +154,7 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
           orgs?: orgs?,
           mcp?: mcp?,
           mobrowse?: mobrowse?,
+          ai?: ai?,
           dir: dir,
           arvo_path: arvo_path,
           modb_path: modb_path,
@@ -168,6 +172,8 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
       mcp? = true
     else if a == "--mobrowse"
       mobrowse? = true
+    else if a == "--ai"
+      ai? = true
     else if a == "--force"
       force? = true
     else if a == "--db"
@@ -223,6 +229,7 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
       orgs?: orgs?,
       mcp?: mcp?,
       mobrowse?: mobrowse?,
+      ai?: ai?,
       dir: dir,
       arvo_path: arvo_path,
       modb_path: modb_path,
@@ -331,6 +338,7 @@ fn render_arvo_toml(n: NewArgs) : Text
   else
     "[\"GET /\"]"
   end
+  eval_line = if n.ai?: "eval_suite = \"tests/evals\"\n" else: ""
   """
   [app]
   entry = "main.mo"
@@ -351,7 +359,7 @@ fn render_arvo_toml(n: NewArgs) : Text
   mo_mutant_min_kill_rate = 1.0
   ts_stryker_min_kill_rate = 0.85
   strength_min_kill_rate = 1.0
-  viewports = [
+  #{eval_line}viewports = [
     { name = "mobile", width = 390, height = 844 },
     { name = "desktop", width = 1280, height = 800 },
   ]
@@ -2226,10 +2234,170 @@ fn render_mobrowse_e2e_sh(n: NewArgs) : Text
   """
 end
 
+fn render_agents_md(n: NewArgs) : Text
+  """
+  # #{n.app_name} — Coding Agent Handbook
+
+  This is a single-binary Arvo application written in Mo (`main.mo`, `routes.mo`)
+  with a build-time React 19 + Inertia v2 + Tailwind frontend (`frontend/`).
+  Zero Node.js or external runtime processes are required in production.
+
+  ## First Commands for Coding Agents
+
+  - `arvo mcp` — start the stdio JSON-RPC 2.0 MCP server (`arvo.status`, `arvo.contracts`, `arvo.verify`, `arvo.gen`, `arvo.doctor`, `arvo.eval`).
+  - `arvo verify --tier fast --json` — run `mo check`, `mo test`, contract checks, and tamper guards.
+  - `arvo verify --tier full --json` — run MoBrowse/Playwright E2E, Vitest, statecharts, `--strength` mutants, and `arvo eval`.
+  - `arvo contracts` — regenerate `frontend/src/arvo.gen.ts` from `Routes.contracts()`. Do NOT edit `arvo.gen.ts` by hand.
+  - `arvo gen <resource|auth|page|job|mcp-tool|ai-agent|approval-action> <Name> [fields...]` — scaffold vertical slices.
+  - `arvo eval` — run deterministic `Arvo.Testing.Eval` suites under `tests/evals/`.
+
+  ## Architecture & Invariants
+
+  1. **Zero closure capture (`E0091`)**: never capture `Files`, `Network`, `Clock`, `SecureRandom`, or `Sqlite.Database` inside `fn(...)` closures or `Modb.with_*_lock` callbacks. Pass capabilities as explicit parameters or prepare data before entering locks.
+  2. **SSR / SEO + Zero Node in Prod**: return `Arvo.Seo` metadata and `Inertia` responses from Mo handlers; static frontend assets live in `public/assets/` with build-time prerendering via `arvo build --prerender`.
+  3. **Tamper-protected specs (`arvo.toml`)**: keep `specs/features/**/*.feature.md`, `strength/**/*`, and `arvo.toml` in sync with code. Never weaken specs to make checks pass.
+  4. **Verification Dossier**: record major decisions with `arvo log` and render `.arvo/dossier/index.html` with `arvo dossier`.
+  """
+end
+
+fn render_ai_assistant_mo(n: NewArgs) : Text
+  """
+  ## Bounded AI assistant module using `Arvo.Ai` and `Arvo.Action.with_approval_required`.
+  module AiAssistant
+  expose AssistantReply(..), ProposalInput(..), validate_proposal, proposal_action, ask_assistant
+  use Arvo.Action
+  use Arvo.Ai
+  use Arvo.Changeset
+  use Json
+
+  struct AssistantReply
+    answer: Text
+    confidence: Int
+  end
+
+  struct ProposalInput
+    summary: Text
+    target_path: Text
+  end
+
+  fn validate_proposal(input: ProposalInput) : Changeset.Changeset(ProposalInput)
+    Changeset.new(input)
+      .require_non_empty("summary", input.summary)
+      .require_non_empty("target_path", input.target_path)
+  end
+
+  fn proposal_action() : Action.ActionSpec(ProposalInput)
+    Action.define("assistant.propose_change", "Stage an assistant proposal for human approval", validate_proposal)
+      .with_scope("assistant:write")
+      .with_approval_required(Some(900))
+      .with_live_topics(["approvals"])
+  end
+
+  fn ask_assistant(api_key: Text, prompt: Text, net: Network) : Result((AssistantReply, Ai.Usage), Ai.AiError)
+    cfg = Ai.default_config(Ai.OpenAi(api_key: api_key, base_url: None), "gpt-4o-mini")
+      .with_max_tokens(1024)
+      .with_max_budget(25000)
+    Ai.generate_object[AssistantReply](
+      cfg,
+      [Ai.system_msg("You are the #{n.app_name} assistant."), Ai.user_msg(prompt)],
+      1,
+      net
+    )
+  end
+  """
+end
+
+fn render_ai_assistant_eval_mo(n: NewArgs) : Text
+  """
+  ## Deterministic `Arvo.Testing.Eval` suite for #{n.app_name}'s AI assistant.
+  module Evals.Assistant
+  use Arvo.Testing.Eval
+
+  test "assistant eval enforces structured reply, latency ceiling, and cost budget"
+    c1 = Eval.EvalCase(
+      id: "assistant-1",
+      name: "concise status summary",
+      prompt: "Summarize #{n.app_name} health",
+      assertions: [
+        Eval.Contains(needle: "healthy"),
+        Eval.MaxLatencyMs(limit: 1500),
+        Eval.MaxMicroUsd(limit: 25000)
+      ]
+    )
+    obs = Eval.EvalObservation(
+      output: "{\\"answer\\":\\"#{n.app_name} is healthy\\",\\"confidence\\":98}",
+      tools_called: [],
+      latency_ms: 95,
+      micro_usd: 120
+    )
+    res = Eval.evaluate_case(c1, obs)
+    assert res.passed?
+  end
+  """
+end
+
+fn render_ai_assistant_feature_md(n: NewArgs) : Text
+  """
+  # #{n.app_name} AI Assistant
+
+  Bounded AI assistant workflow using `Arvo.Ai` and human-in-the-loop approvals.
+
+  ## Scenarios
+
+  ```gherkin
+  Feature: #{n.app_name} AI Assistant
+    @ai
+    Scenario: Assistant stages high-impact changes for approval
+      Given I open the Assistant workspace
+      Then proposals require explicit human approval before landing
+  ```
+  """
+end
+
+fn render_ai_assistant_tsx(n: NewArgs) : Text
+  """
+  import { useState, type FormEvent, type ReactElement } from "react";
+
+  export interface AssistantProps {
+    appName?: string;
+  }
+
+  export default function Assistant({ appName = "#{n.app_name}" }: AssistantProps): ReactElement {
+    const [prompt, setPrompt] = useState("");
+    const [reply, setReply] = useState("");
+
+    function onSubmit(ev: FormEvent): void {
+      ev.preventDefault();
+      if (!prompt.trim()) return;
+      setReply(appName + " assistant queued prompt: " + prompt.trim());
+    }
+
+    return (
+      <main className="mx-auto max-w-2xl space-y-4 p-6 text-slate-900">
+        <h1 className="text-2xl font-semibold">{appName} Assistant</h1>
+        <form onSubmit={onSubmit} className="space-y-3">
+          <input
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="Ask the bounded assistant..."
+            className="w-full rounded border border-slate-300 px-3 py-2 text-sm"
+          />
+          <button type="submit" className="rounded bg-slate-900 px-4 py-2 text-sm text-white">
+            Ask
+          </button>
+        </form>
+        {reply ? <p className="rounded bg-slate-100 p-3 text-sm">{reply}</p> : null}
+      </main>
+    );
+  }
+  """
+end
+
 ## Returns all relative file `(path, contents)` pairs generated for `nargs`.
 fn plan_app_files(nargs: NewArgs) : List((Text, Text))
   gen_ts = Codegen.generate_ts(build_contracts(nargs), None)
   var list = [
+    ("AGENTS.md", render_agents_md(nargs)),
     ("mo.toml", render_mo_toml(nargs)),
     ("arvo.toml", render_arvo_toml(nargs)),
     (".env.example", render_env_example(nargs)),
@@ -2250,6 +2418,12 @@ fn plan_app_files(nargs: NewArgs) : List((Text, Text))
   end
   if nargs.auth == "full"
     list = list.append(("frontend/src/pages/Register.tsx", render_register_tsx()))
+  end
+  if nargs.ai?
+    list = list.append(("lib/ai-assistant.mo", render_ai_assistant_mo(nargs)))
+    list = list.append(("tests/evals/assistant-eval.mo", render_ai_assistant_eval_mo(nargs)))
+    list = list.append(("specs/features/ai-assistant.feature.md", render_ai_assistant_feature_md(nargs)))
+    list = list.append(("frontend/src/pages/Assistant.tsx", render_ai_assistant_tsx(nargs)))
   end
   if nargs.mobrowse?
     list = list.append(("test-mobrowse-e2e.mo", render_mobrowse_e2e_mo(nargs)))
@@ -2334,6 +2508,7 @@ test "NewCmd validates app names, scaffolds MoDB/SQLite presets with exact arvo.
 
   files = Files.in_memory({})
   assert run_new(n_modb, files, Console.fake()) == 0
+  assert files.exists?("acme-bills/AGENTS.md")
   assert files.exists?("acme-bills/mo.toml")
   assert files.exists?("acme-bills/arvo.toml")
   assert files.exists?("acme-bills/routes.mo")
@@ -2345,6 +2520,18 @@ test "NewCmd validates app names, scaffolds MoDB/SQLite presets with exact arvo.
   assert files.exists?("acme-bills/frontend/src/pages/Register.tsx")
   assert files.exists?("acme-bills/frontend/src/pages/Home.tsx")
   assert files.exists?("acme-bills/specs/features/home.feature.md")
+
+  assert parse_new_args(["ai-app", "--ai", "--arvo-path", "../../arvo", "--modb-path", "../../modb"]) is
+    Ok(n_ai)
+  assert n_ai.ai?
+  assert run_new(n_ai, files, Console.fake()) == 0
+  assert files.exists?("ai-app/AGENTS.md")
+  assert files.exists?("ai-app/lib/ai-assistant.mo")
+  assert files.exists?("ai-app/tests/evals/assistant-eval.mo")
+  assert files.exists?("ai-app/specs/features/ai-assistant.feature.md")
+  assert files.exists?("ai-app/frontend/src/pages/Assistant.tsx")
+  assert files.read_text("ai-app/arvo.toml") is Ok(ai_toml) and
+    ai_toml.contains?("eval_suite = \"tests/evals\"")
 
   assert files.read_text("acme-bills/mo.toml") is Ok(mt) and
     mt.contains?("arvo-modb") and

@@ -19,6 +19,7 @@ use EvalCmd
 use FrontendCheck
 use GenCmd
 use Json
+use McpCmd
 use NewCmd
 use ReplayCmd
 use SemanticMutants
@@ -37,6 +38,7 @@ enum CliCmd
   RunReplayCmd(sub: ReplayCmd.ReplayCmdArgs)
   RunBenchCmd(args: Bench.BenchArgs)
   RunEvalCmd(args: EvalCmd.EvalArgs)
+  RunMcpCmd(args: McpCmd.McpArgs)
   RunDossierCmd(open?: Bool)
   RunLogCmd(phase: Text, decision: Text, why: Text, evidence: Text, result: Text)
   RunNewCmd(args: NewCmd.NewArgs)
@@ -116,6 +118,7 @@ fn usage(topic: Option(Text)) : Text
     Some("replay"): ReplayCmd.replay_usage()
     Some("bench"): Bench.bench_usage()
     Some("eval"): EvalCmd.eval_usage()
+    Some("mcp"): McpCmd.mcp_usage()
     Some("dossier"): """
       usage: arvo dossier [--app DIR] [--open]
 
@@ -163,6 +166,7 @@ fn usage(topic: Option(Text)) : Text
         replay <capture|gen> [--app DIR] [flags]                Capture sanitized failure bundle or generate regression test
         bench --baseline-cmd A --candidate-cmd B [flags]        Alternating A/B/A/B benchmark with 7-question checklist
         eval [--app DIR] [--suite PATH] [--json]                Run deterministic Arvo.Testing.Eval AI eval suites
+        mcp [--app DIR] [--help]                                Start stdio MCP JSON-RPC 2.0 server for coding agents
         dossier [--app DIR] [--open]                            Render static HTML Verification Dossier & <150-word PR summary
         log [--app DIR] --phase P --decision D ...              Append sanitized row to .arvo/dossier/decisions.tsv
 
@@ -440,6 +444,16 @@ fn parse_args(args: List(Text)) : Result(CliCmd, Text)
         end
       Error(e): Error(e)
     end
+  else if sub == "mcp"
+    case McpCmd.parse_mcp_args(rest)
+      Ok(ma):
+        if ma.help?
+          Ok(HelpCmd(topic: Some("mcp")))
+        else
+          Ok(RunMcpCmd(args: ma))
+        end
+      Error(e): Error(e)
+    end
   else if sub == "dossier"
     parse_dossier_args(rest)
   else if sub == "log"
@@ -554,15 +568,16 @@ fn collect_tamper_files(files: ReadFiles, dir: Text, globs: List(Text)) : Map(Te
 end
 
 fn extract_contracts_json(app_dir: Text, cfg: Config.ArvoConfig, files: Files, cmd: Command) : Result(
-  List(Inertia.PageContract),
+  Inertia.AppContractManifest,
   Text
 )
   timeouts = default_timeouts()
   entry_path = join_app_path(app_dir, cfg.entry)
   out = try cmd.run("mo", ["run", entry_path, "--arvo-contracts"], timeouts.mo_secs.seconds)
     .map_error(fn(e) "failed running `mo run #{entry_path} --arvo-contracts`: #{e}" end)
-  raw_json = if out.ok? and out.stdout.trim.starts_with?("[")
-    out.stdout.trim
+  trimmed_out = out.stdout.trim
+  raw_json = if out.ok? and (trimmed_out.starts_with?("[") or trimmed_out.starts_with?("{"))
+    trimmed_out
   else
     probe_path = "arvo-contracts-probe.mo"
     if files.exists?(probe_path)
@@ -584,9 +599,16 @@ fn extract_contracts_json(app_dir: Text, cfg: Config.ArvoConfig, files: Files, c
     probe_out.stdout.trim
   end
 
-  Json.decode_strict[List(Inertia.PageContract)](raw_json).map_error(
-    fn(e) "invalid PageContract JSON from #{entry_path}: #{e.to_text}" end
-  )
+  if raw_json.starts_with?("{")
+    Json.decode_strict[Inertia.AppContractManifest](raw_json).map_error(
+      fn(e) "invalid AppContractManifest JSON from #{entry_path}: #{e.to_text}" end
+    )
+  else
+    pages = try Json.decode_strict[List(Inertia.PageContract)](raw_json).map_error(
+      fn(e) "invalid PageContract JSON from #{entry_path}: #{e.to_text}" end
+    )
+    Ok(Inertia.AppContractManifest(pages: pages, routes: []))
+  end
 end
 
 fn try_tsc_check(app_dir: Text, cfg: Config.ArvoConfig, files: ReadFiles, cmd: Command) : Result(
@@ -619,7 +641,8 @@ fn run_contracts_flow(
   files: Files,
   cmd: Command
 ) : Result((Int, Text), Text)
-  contracts = try extract_contracts_json(app_dir, cfg, files, cmd)
+  manifest = try extract_contracts_json(app_dir, cfg, files, cmd)
+  contracts = manifest.pages
   missing = Codegen.missing_page_components(files.read_only, cfg.pages_dir, contracts)
   if not missing.empty?
     return Error(
@@ -628,7 +651,8 @@ fn run_contracts_flow(
     )
   end
 
-  ts_text = Codegen.generate_ts(contracts, None)
+  ts_text = Codegen.generate_ts_with_routes(contracts, manifest.routes, None)
+  route_note = if manifest.routes.empty?: "" else: ", #{manifest.routes.size} routes"
   if check?
     case files.read_text(cfg.contracts_out)
       Error(_): return Error(
@@ -642,14 +666,14 @@ fn run_contracts_flow(
         end
     end
     try try_tsc_check(app_dir, cfg, files.read_only, cmd)
-    Ok((contracts.size, "Contracts up to date (#{contracts.size} pages, #{cfg.contracts_out})"))
+    Ok((contracts.size, "Contracts up to date (#{contracts.size} pages#{route_note}, #{cfg.contracts_out})"))
   else
     pdir = parent_dir(cfg.contracts_out)
     if pdir != "."
       try files.make_folder(pdir).map_error(fn(e) "#{e}" end)
     end
     try files.write_text(cfg.contracts_out, ts_text).map_error(fn(e) "#{e}" end)
-    Ok((contracts.size, "Generated #{cfg.contracts_out} (#{contracts.size} pages)"))
+    Ok((contracts.size, "Generated #{cfg.contracts_out} (#{contracts.size} pages#{route_note})"))
   end
 end
 
@@ -1487,6 +1511,7 @@ fn run_cli(
     RunReplayCmd(sub: r): ReplayCmd.run_replay_cmd(r, app_files, cmd, clock, env, console)
     RunBenchCmd(args: ba): Bench.run_bench_cmd(ba, cmd, clock, console)
     RunEvalCmd(args: ea): EvalCmd.run_eval_cmd(ea, app_files, cmd, clock, console)
+    RunMcpCmd(args: ma): McpCmd.run_mcp_cmd(app_dir, ma, app_files, cmd, clock, env, console)
     RunDossierCmd(open?: open?):
       cfg = case Config.load(app_files.read_only)
         Ok(c): c
@@ -1650,6 +1675,11 @@ test "parse_args handles all commands, help flags, and rejects unknown options c
   assert parse_args(["eval", "--bad"]) is Error(_)
   assert usage(Some("eval")).contains?("Arvo.Testing.Eval")
   assert usage(None).contains?("eval")
+  assert parse_args(["mcp", "--help"]) == Ok(HelpCmd(topic: Some("mcp")))
+  assert parse_args(["mcp"]) == Ok(RunMcpCmd(args: McpCmd.McpArgs(help?: false)))
+  assert parse_args(["mcp", "--bad"]) is Error(_)
+  assert usage(Some("mcp")).contains?("arvo.status")
+  assert usage(None).contains?("mcp [--app DIR]")
 
   assert parse_args(["bogus"]) is Error(_)
   assert parse_args(["verify", "--tier", "bogus"]) is Error(_)

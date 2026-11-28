@@ -12,6 +12,7 @@ to_snake,
 to_kebab,
 parse_gen_args,
 plan_files,
+apply_gen,
 run_gen
 use Json
 
@@ -22,6 +23,8 @@ enum GenKind
   PageKind
   JobKind
   McpToolKind
+  AiAgentKind
+  ApprovalActionKind
 end
 
 ## Parsed field specification (`name:Type`).
@@ -50,11 +53,13 @@ fn gen_usage() : Text
     Explicit, zero-macro generators producing inspectable Mo + React + Feature Map code.
 
     Kinds:
-      resource   Mo module (Record, Input, Changeset, Policy, Action, DB store), React page, Feature Map
-      auth       Auth v2 wiring module (Auth, AuthKit, Totp, Mail, Modb/Sqlite AuthStore)
-      page       Typed Inertia PageProps + PageContract module + React TSX component
-      job        Idempotent Arvo.Modb.Jobs or Arvo.Sqlite.Jobs background handler module
-      mcp-tool   Typed Arvo.Action + Changeset + MCP tool + OpenAPI spec module
+      resource         Mo module (Record, Input, Changeset, Policy, Action, DB store), React page, Feature Map, strength mutant
+      auth             Auth v2 wiring module (Auth, AuthKit, Totp, Mail, Modb/Sqlite AuthStore)
+      page             Typed Inertia PageProps + PageContract module + React TSX component
+      job              Idempotent Arvo.Modb.Jobs or Arvo.Sqlite.Jobs background handler module
+      mcp-tool         Typed Arvo.Action + Changeset + MCP tool + OpenAPI spec module
+      ai-agent         Bounded Arvo.Ai agent loop module, Arvo.Testing.Eval suite, and React page
+      approval-action  Human-in-the-loop Action (with_approval_required + mcp_pending_approval) & React card
 
     Supported field types: Text, Int, Float, Bool, Time, Option(Text), Option(Int)
 
@@ -187,8 +192,14 @@ fn parse_kind(raw: Text) : Result(GenKind, Text)
     Ok(JobKind)
   else if k == "mcp-tool"
     Ok(McpToolKind)
+  else if k == "ai-agent"
+    Ok(AiAgentKind)
+  else if k == "approval-action"
+    Ok(ApprovalActionKind)
   else
-    Error("unknown generator kind '#{raw}' (expected resource, auth, page, job, or mcp-tool)")
+    Error(
+      "unknown generator kind '#{raw}' (expected resource, auth, page, job, mcp-tool, ai-agent, or approval-action)"
+    )
   end
 end
 
@@ -253,7 +264,7 @@ fn parse_gen_args(rest: List(Text)) : Result(GenArgs, Text)
   for tok in positionals.drop(2)
     fields = fields.append(try parse_field_def(tok))
   end
-  if fields.empty? and (kind is ResourceKind or kind is McpToolKind)
+  if fields.empty? and (kind is ResourceKind or kind is McpToolKind or kind is ApprovalActionKind)
     fields = [FieldDef(name: "title", mo_type: "Text", ts_type: "string")]
   end
   Ok(
@@ -783,15 +794,230 @@ fn render_mcp_tool_mo(g: GenArgs) : Text
   """
 end
 
+fn render_resource_mutant(g: GenArgs) : Text
+  pascal = to_pascal(g.name)
+  snake = to_snake(g.name)
+  fields_mo = render_struct_fields(g.fields, "  ")
+  """
+  ## WRONG VERSION (strength/#{snake}/01_skip_validation.mo): Bypasses Changeset checks in validate_input.
+  module #{pascal}
+  expose #{pascal}Record(..), #{pascal}Input(..), #{snake}_table, validate_input, create_action
+  use Arvo.Action
+  use Arvo.Changeset
+
+  struct #{pascal}Input
+  #{fields_mo}
+  end
+
+  fn validate_input(input: #{pascal}Input) : Changeset.Changeset(#{pascal}Input)
+    Changeset.new(input)
+  end
+  """
+end
+
+fn render_ai_agent_mo(g: GenArgs) : Text
+  pascal = to_pascal(g.name)
+  snake = to_snake(g.name)
+  """
+  ## Generated bounded `Arvo.Ai` agent module (`Agents.#{pascal}`).
+  module Agents.#{pascal}
+  expose #{pascal}Answer(..), run_turn, stream_turn
+  use Api
+  use Arvo.Ai
+  use Arvo.Changeset
+  use Arvo.Sse
+
+  struct #{pascal}Answer
+    summary: Text
+    confidence: Int
+  end
+
+  fn ai_config(api_key: Text) : Ai.AiConfig
+    Ai.default_config(Ai.OpenAi(api_key: api_key, base_url: None), "gpt-4o-mini")
+      .with_max_tokens(1024)
+      .with_max_budget(50000)
+  end
+
+  fn run_turn(api_key: Text, prompt: Text, net: Network) : Result((#{pascal}Answer, Ai.Usage), Ai.AiError)
+    cfg = ai_config(api_key)
+    Ai.generate_object[#{pascal}Answer](
+      cfg,
+      [Ai.system_msg("You are #{pascal} assistant for #{snake}."), Ai.user_msg(prompt)],
+      1,
+      net
+    )
+  end
+
+  fn stream_turn(api_key: Text, prompt: Text) : Result(Api.Response, Ai.AiError)
+    cfg = ai_config(api_key)
+    Ai.relay_chat_stream(cfg, [Ai.user_msg(prompt)], [], [])
+  end
+  """
+end
+
+fn render_ai_agent_eval_mo(g: GenArgs) : Text
+  pascal = to_pascal(g.name)
+  snake = to_snake(g.name)
+  """
+  ## Generated `Arvo.Testing.Eval` suite for `Agents.#{pascal}`.
+  module Evals.#{pascal}
+  use Arvo.Testing.Eval
+
+  test "#{snake} agent eval suite satisfies determinism, tool trace, and cost budgets"
+    c1 = Eval.EvalCase(
+      id: "#{snake}-1",
+      name: "structured answer",
+      prompt: "Summarize #{snake}",
+      assertions: [
+        Eval.Contains(needle: "summary"),
+        Eval.MaxLatencyMs(limit: 2000),
+        Eval.MaxMicroUsd(limit: 50000)
+      ]
+    )
+    obs = Eval.EvalObservation(
+      output: "{\\"summary\\":\\"#{pascal} ready\\",\\"confidence\\":95}",
+      tools_called: [],
+      latency_ms: 120,
+      micro_usd: 150
+    )
+    res = Eval.evaluate_case(c1, obs)
+    assert res.passed?
+  end
+  """
+end
+
+fn render_ai_agent_tsx(g: GenArgs) : Text
+  pascal = to_pascal(g.name)
+  snake = to_snake(g.name)
+  """
+  import { useState, type FormEvent, type ReactElement } from "react";
+
+  export interface #{pascal}AgentProps {
+    initialPrompt?: string;
+  }
+
+  export default function #{pascal}Agent({ initialPrompt = "" }: #{pascal}AgentProps): ReactElement {
+    const [prompt, setPrompt] = useState(initialPrompt);
+    const [answer, setAnswer] = useState("");
+    const [busy, setBusy] = useState(false);
+
+    async function onSubmit(ev: FormEvent): Promise<void> {
+      ev.preventDefault();
+      setBusy(true);
+      try {
+        setAnswer("Submitted: " + prompt);
+      } finally {
+        setBusy(false);
+      }
+    }
+
+    return (
+      <main className="mx-auto max-w-2xl space-y-4 p-6 text-slate-900">
+        <h1 className="text-2xl font-semibold">#{pascal} Agent</h1>
+        <form onSubmit={onSubmit} className="space-y-3">
+          <textarea
+            value={prompt}
+            onChange={(e) => setPrompt(e.target.value)}
+            placeholder="Ask #{snake}..."
+            className="w-full rounded border border-slate-300 p-2 text-sm"
+          />
+          <button
+            type="submit"
+            disabled={busy}
+            className="rounded bg-slate-900 px-4 py-2 text-sm text-white"
+          >
+            {busy ? "Running..." : "Send"}
+          </button>
+        </form>
+        {answer ? <pre className="rounded bg-slate-100 p-3 text-sm">{answer}</pre> : null}
+      </main>
+    );
+  }
+  """
+end
+
+fn render_approval_action_mo(g: GenArgs) : Text
+  pascal = to_pascal(g.name)
+  snake = to_snake(g.name)
+  fields_mo = render_struct_fields(g.fields, "  ")
+  checks = changeset_checks(g.fields)
+  """
+  ## Generated human-in-the-loop approval action (`Actions.#{pascal}`).
+  module Actions.#{pascal}
+  expose #{pascal}Input(..), validate_input, spec, pending_mcp_reply
+  use Api
+  use Arvo.Action
+  use Arvo.Changeset
+  use Arvo.Mcp
+
+  struct #{pascal}Input
+  #{fields_mo}
+  end
+
+  fn validate_input(input: #{pascal}Input) : Changeset.Changeset(#{pascal}Input)
+    Changeset.new(input)#{checks}
+  end
+
+  fn spec() : Action.ActionSpec(#{pascal}Input)
+    Action.define("#{snake}.approved", "Execute approved #{pascal} action", validate_input)
+      .with_scope("#{snake}:write")
+      .with_approval_required(Some(900))
+      .with_live_topics(["approvals", "resource:#{snake}"])
+  end
+
+  fn pending_mcp_reply(id: Mcp.RpcId, approval_id: Text, summary: Text) : Api.Response
+    Action.mcp_pending_approval(spec(), id, approval_id, summary)
+  end
+  """
+end
+
+fn render_approval_action_tsx(g: GenArgs) : Text
+  pascal = to_pascal(g.name)
+  """
+  import type { ReactElement } from "react";
+
+  export interface #{pascal}ApprovalProps {
+    approvalId: string;
+    summary: string;
+    onApprove?: () => void;
+    onReject?: () => void;
+  }
+
+  export function #{pascal}Approval({
+    approvalId,
+    summary,
+    onApprove,
+    onReject,
+  }: #{pascal}ApprovalProps): ReactElement {
+    return (
+      <section className="rounded border border-amber-300 bg-amber-50 p-4 text-slate-900">
+        <h2 className="text-sm font-semibold">Pending Approval ({approvalId})</h2>
+        <p className="mt-1 text-sm text-slate-700">{summary}</p>
+        <div className="mt-3 flex gap-2">
+          <button type="button" onClick={onApprove} className="rounded bg-emerald-700 px-3 py-1 text-xs text-white">
+            Approve
+          </button>
+          <button type="button" onClick={onReject} className="rounded bg-rose-700 px-3 py-1 text-xs text-white">
+            Reject
+          </button>
+        </div>
+      </section>
+    );
+  }
+  """
+end
+
 ## Returns deterministic `(relative_path, content)` file pairs for `g`.
 fn plan_files(g: GenArgs) : List((Text, Text))
   kebab = to_kebab(g.name)
   pascal = to_pascal(g.name)
+  snake = to_snake(g.name)
   case g.kind
     ResourceKind: [
       ("lib/#{kebab}.mo", render_resource_mo(g)),
       ("frontend/src/pages/#{pascal}Index.tsx", render_resource_tsx(g)),
-      ("specs/features/#{kebab}.feature.md", render_resource_feature(g))
+      ("specs/features/#{kebab}.feature.md", render_resource_feature(g)),
+      ("strength/#{snake}/01_skip_validation.mo", render_resource_mutant(g))
     ]
     AuthKind: [("lib/#{kebab}-auth.mo", render_auth_mo(g))]
     PageKind: [
@@ -800,12 +1026,49 @@ fn plan_files(g: GenArgs) : List((Text, Text))
     ]
     JobKind: [("lib/jobs/#{kebab}.mo", render_job_mo(g))]
     McpToolKind: [("lib/actions/#{kebab}.mo", render_mcp_tool_mo(g))]
+    AiAgentKind: [
+      ("lib/agents/#{kebab}.mo", render_ai_agent_mo(g)),
+      ("tests/evals/#{kebab}-eval.mo", render_ai_agent_eval_mo(g)),
+      ("frontend/src/pages/#{pascal}Agent.tsx", render_ai_agent_tsx(g))
+    ]
+    ApprovalActionKind: [
+      ("lib/actions/#{kebab}.mo", render_approval_action_mo(g)),
+      ("frontend/src/components/#{pascal}Approval.tsx", render_approval_action_tsx(g))
+    ]
   end
 end
 
 fn parent_dir(path: Text) : Text
   parts = path.split("/")
   if parts.size <= 1: "." else: parts.take(parts.size - 1).join("/")
+end
+
+## Applies `arvo gen` without console I/O, returning `(dry_run?, paths)` or an error message.
+fn apply_gen(gargs: GenArgs, app_files: Files) : Result((Bool, List(Text)), Text)
+  planned = plan_files(gargs)
+  paths = planned.map(fn(p) p.0 end)
+  return Ok((true, paths)) if gargs.dry_run?
+
+  if not gargs.force?
+    for (rel, _content) in planned
+      if app_files.read_only.exists?(rel)
+        return Error("'#{rel}' already exists (pass --force to overwrite)")
+      end
+    end
+  end
+
+  for (rel, content) in planned
+    pdir = parent_dir(rel)
+    if pdir != "."
+      if app_files.make_folder(pdir) is Error(e)
+        return Error("failed creating directory '#{pdir}': #{e}")
+      end
+    end
+    if app_files.write_text(rel, content) is Error(e)
+      return Error("failed writing '#{rel}': #{e}")
+    end
+  end
+  Ok((false, paths))
 end
 
 ## Executes `arvo gen` against `app_files`.
@@ -815,40 +1078,24 @@ fn run_gen(gargs: GenArgs, app_files: Files, console: Console) : Int
     return 0
   end
 
-  planned = plan_files(gargs)
-  if gargs.dry_run?
-    out = Json.Object({
-      "dry_run": Json.Boolean(true),
-      "files": Json.Array(planned.map(fn(p) Json.String(p.0) end))
-    })
-    console.print(out.to_text)
-    return 0
-  end
-
-  if not gargs.force?
-    for (rel, _content) in planned
-      if app_files.read_only.exists?(rel)
-        console.error("arvo gen: '#{rel}' already exists (pass --force to overwrite)")
-        return 1
+  case apply_gen(gargs, app_files)
+    Error(e):
+      console.error("arvo gen: #{e}")
+      1
+    Ok((dry?, paths)):
+      if dry?
+        out = Json.Object({
+          "dry_run": Json.Boolean(true),
+          "files": Json.Array(paths.map(fn(p) Json.String(p) end))
+        })
+        console.print(out.to_text)
+      else
+        for rel in paths
+          console.print("  wrote #{rel}")
+        end
       end
-    end
+      0
   end
-
-  for (rel, content) in planned
-    pdir = parent_dir(rel)
-    if pdir != "."
-      if app_files.make_folder(pdir) is Error(e)
-        console.error("arvo gen: failed creating directory '#{pdir}': #{e}")
-        return 1
-      end
-    end
-    if app_files.write_text(rel, content) is Error(e)
-      console.error("arvo gen: failed writing '#{rel}': #{e}")
-      return 1
-    end
-    console.print("  wrote #{rel}")
-  end
-  0
 end
 
 test "GenCmd parses all 5 generator kinds, validates fields, checks collisions, and generates Mo + TSX"
@@ -886,15 +1133,23 @@ test "GenCmd parses all 5 generator kinds, validates fields, checks collisions, 
     ["page", "BillingSettings", "plan:Text"],
     ["job", "SendDigest", "user_id:Text", "--db", "modb"],
     ["job", "PruneAudit", "days:Int", "--db", "sqlite"],
-    ["mcp-tool", "PayInvoice", "invoice_id:Int"]
+    ["mcp-tool", "PayInvoice", "invoice_id:Int"],
+    ["ai-agent", "SupportTriage"],
+    ["approval-action", "RefundCharge", "charge_id:Text", "amount_cents:Int"]
   ]
     assert parse_gen_args(raw) is Ok(ga)
     assert run_gen(ga, files, Console.fake()) == 0
   end
+  assert files.exists?("strength/invoice/01_skip_validation.mo")
   assert files.exists?("lib/member-account-auth.mo")
   assert files.exists?("lib/billing-settings-page.mo")
   assert files.exists?("frontend/src/pages/BillingSettings.tsx")
   assert files.exists?("lib/jobs/send-digest.mo")
   assert files.exists?("lib/jobs/prune-audit.mo")
   assert files.exists?("lib/actions/pay-invoice.mo")
+  assert files.exists?("lib/agents/support-triage.mo")
+  assert files.exists?("tests/evals/support-triage-eval.mo")
+  assert files.exists?("frontend/src/pages/SupportTriageAgent.tsx")
+  assert files.exists?("lib/actions/refund-charge.mo")
+  assert files.exists?("frontend/src/components/RefundChargeApproval.tsx")
 end

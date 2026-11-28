@@ -4,6 +4,8 @@ module Arvo.Inertia
 expose InertiaConfig(..),
 SchemaTag(..),
 PageContract(..),
+RouteContract(..),
+AppContractManifest(..),
 dev_config,
 request?,
 escape_html,
@@ -22,6 +24,9 @@ render_page_with_nonce,
 render_page_with_status_and_nonce,
 page_contract,
 page_contract_schemas,
+route_contract,
+route_contract_no_input,
+route_contract_schemas,
 redirect,
 location,
 validation_error
@@ -51,6 +56,22 @@ struct PageContract
   route_examples: List(Text)
   props_schema: Json
   shared_schema: Json
+end
+
+## Typed route contract capturing HTTP method, path, input, output, and error JSON schemas.
+struct RouteContract
+  name: Text
+  method: Text
+  path: Text
+  input_schema: Json
+  output_schema: Json
+  error_schema: Json
+end
+
+## Combined typed contract manifest supporting both Inertia pages and typed routes/actions.
+struct AppContractManifest
+  pages: List(PageContract)
+  routes: List(RouteContract)
 end
 
 ## Builds a development `InertiaConfig` pointing at a running Vite dev server (`http://127.0.0.1:5173`).
@@ -585,6 +606,57 @@ fn page_contract(
   page_contract_schemas(component, route_examples, Json.schema[P](), Json.schema[S]())
 end
 
+## Builds a typed `RouteContract` directly from JSON schemas.
+fn route_contract_schemas(
+  name: Text,
+  method: Text,
+  path: Text,
+  input_schema: Json,
+  output_schema: Json,
+  error_schema: Json
+) : RouteContract
+  RouteContract(
+    name: name.trim,
+    method: method.trim.ascii_uppercase,
+    path: path.trim,
+    input_schema: input_schema,
+    output_schema: output_schema,
+    error_schema: error_schema
+  )
+end
+
+## Derives a typed `RouteContract` from compiler-generated `I`, `O`, and `E` schemas.
+fn route_contract(
+  name: Text,
+  method: Text,
+  path: Text,
+  _input: SchemaTag(I),
+  _output: SchemaTag(O),
+  _err: SchemaTag(E)
+) : RouteContract
+  where I: Json, O: Json, E: Json
+  route_contract_schemas(name, method, path, Json.schema[I](), Json.schema[O](), Json.schema[E]())
+end
+
+## Derives a typed `RouteContract` for inputless (`GET`/`DELETE`) routes.
+fn route_contract_no_input(
+  name: Text,
+  method: Text,
+  path: Text,
+  _output: SchemaTag(O),
+  _err: SchemaTag(E)
+) : RouteContract
+  where O: Json, E: Json
+  route_contract_schemas(
+    name,
+    method,
+    path,
+    Json.Object({"type": Json.String("null")}),
+    Json.schema[O](),
+    Json.schema[E]()
+  )
+end
+
 fn safe_local_path?(p: Text) : Bool
   examples
     safe_local_path?("/bills")
@@ -858,6 +930,26 @@ test "render_page renders typed props/shared with escaping, partial reloads, sta
 
   encoded = Json.encode(contract)
   assert Json.decode_strict[PageContract](encoded) == Ok(contract)
+
+  r_pay = route_contract[SamplePageProps, SampleSharedProps, SamplePageProps](
+    "items.create",
+    "post",
+    "/items",
+    Of,
+    Of,
+    Of
+  )
+  assert r_pay.method == "POST"
+  r_list = route_contract_no_input[SamplePageProps, SampleSharedProps](
+    "items.index",
+    "get",
+    "/items",
+    Of,
+    Of
+  )
+  assert r_list.method == "GET" and r_list.input_schema == Json.Object({"type": Json.String("null")})
+  manifest = AppContractManifest(pages: [contract], routes: [r_pay, r_list])
+  assert Json.decode_strict[AppContractManifest](Json.encode(manifest)) == Ok(manifest)
 end
 
 test "render_with_nonce and render_page_with_nonce inject escaped CSP nonces on dev and prod script tags"
