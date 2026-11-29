@@ -191,7 +191,7 @@ fn resolve_inertia_config(rf: ReadFiles, env: Env, app_name: Text) : Inertia.Ine
     Some(_) | None:
       fallback = Inertia.InertiaConfig(
         app_title: seo.title,
-        version: "0.6.1",
+        version: "0.7.0",
         vite_dev_url: None,
         entry_js: "/assets/main.js",
         entry_css: ["/assets/main.css"],
@@ -213,7 +213,7 @@ fn home(req: Api.Request, rf: ReadFiles, env: Env) : Result(Api.Response, Studio
   ws = build_workspace_state(rf, env)
   cfg = resolve_inertia_config(rf, env, ws.app_name)
   props = StudioModels.StudioPageProps(initial_state: ws)
-  shared = StudioModels.StudioSharedProps(app_name: ws.app_name, version: "0.6.1")
+  shared = StudioModels.StudioSharedProps(app_name: ws.app_name, version: "0.7.0")
   Ok(Inertia.render_page(req, cfg, "Studio", props, shared))
 end
 

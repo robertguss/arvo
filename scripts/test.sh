@@ -136,7 +136,7 @@ pathlib.Path(sys.argv[1]).write_text(m.group(1) + "\n")
 echo "==> Checking portable Mac/ZDR LLM benchmark harness (mock-golden smoke)"
 python3 "$ROOT/bench/llm/run_bench.py" --provider mock-golden --tasks 1,2,3 --arvo-root "$ROOT" --out-dir "$GUIDE_TMP/bench-smoke" >/dev/null
 
-echo "==> Checking and testing Arvo Studio v0.1 pure-Mo backend and runner"
+echo "==> Checking and testing Arvo Studio v0.2 pure-Mo backend and runner"
 "$MO" check "$ROOT/packages/arvo-studio/main.mo"
 "$MO" test "$ROOT/packages/arvo-studio/main.mo"
 python3 -m py_compile "$ROOT/packages/arvo-studio/studio_runner.py"
@@ -241,8 +241,12 @@ run_modb_suite() {
     "$MO" check "$bp_modb_tmp/helpdesk-smoke/main.mo"
     "$MO" test "$bp_modb_tmp/helpdesk-smoke/main.mo"
     "$MO" run "$arvo_root/cmd/arvo/main.mo" feature --app helpdesk-smoke --validate
-    "$MO" run "$arvo_root/cmd/arvo/main.mo" contracts --app helpdesk-smoke --check
-    "$MO" run "$arvo_root/cmd/arvo/main.mo" eval --app helpdesk-smoke --json | grep -q '"report_present?":true'
+    ARVO_ROOT="$arvo_root" MO="$MO" "$arvo_root/bin/arvo" contracts --app helpdesk-smoke --check
+    (
+      bp_rel="${bp_modb_tmp#$bp_modb_parent/}"
+      cd "$bp_modb_parent"
+      "$MO" run "$arvo_root/cmd/arvo/main.mo" eval --app "$bp_rel/helpdesk-smoke" --json | grep -q '"report_present?":true'
+    )
   )
 }
 

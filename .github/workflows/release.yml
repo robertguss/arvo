@@ -105,6 +105,9 @@ jobs:
               system bin/"arvo", "new", "smoke-app", "--dir", testpath/"smoke-app"
               assert_match Formula["modb"].opt_libexec.to_s, (testpath/"smoke-app/mo.toml").read
               system Formula["mo"].opt_bin/"mo", "check", testpath/"smoke-app/main.mo"
+              system bin/"arvo", "studio", "--app", "smoke-app", "--dry-run"
+              system bin/"arvo", "new", "bp-smoke", "--blueprint", "client-portal", "--db", "sqlite", "--dir", "bp-smoke"
+              system Formula["mo"].opt_bin/"mo", "check", testpath/"bp-smoke/main.mo"
               system bin/"arvo", "new", "mobrowse-smoke", "--mobrowse", "--dir", testpath/"mobrowse-smoke"
               assert_match Formula["mobrowse"].opt_libexec.to_s, (testpath/"mobrowse-smoke/mo.toml").read
               assert_predicate testpath/"mobrowse-smoke/test-mobrowse-e2e.mo", :exist?

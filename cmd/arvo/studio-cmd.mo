@@ -172,24 +172,30 @@ fn build_studio_script(plan: StudioPlan) : Text
     ARVO_ROOT=${ARVO_ROOT:-#{qroot}}
     MO_BIN=${MO_BIN:-mo}
     case "$MO_BIN" in
-      */*) PATH="$(dirname -- "$MO_BIN"):$ARVO_ROOT/bin:$PATH" ;;
-      *) PATH="$ARVO_ROOT/bin:$PATH" ;;
+      */*) PATH="$(dirname -- "$MO_BIN"):$ARVO_ROOT/bin:$HOME/.local/bin:$PATH" ;;
+      *) PATH="$ARVO_ROOT/bin:$HOME/.local/bin:$PATH" ;;
     esac
-    export ARVO_ROOT MO_BIN PATH
+    MODB_PATH="${MODB_PATH:-}"
+    MOBROWSE_PATH="${MOBROWSE_PATH:-}"
+    export ARVO_ROOT MO_BIN PATH MODB_PATH MOBROWSE_PATH
     export ARVO_STUDIO_APP_NAME="${ARVO_STUDIO_APP_NAME:-$(basename -- "$(pwd)")}"
     STUDIO_ROOT="$ARVO_ROOT/packages/arvo-studio"
     STUDIO_SRC="$STUDIO_ROOT/public"
+    STUDIO_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/arvo/studio-public-v0.7.0"
     if [ ! -f "$STUDIO_SRC/manifest.json" ] && [ -f "$STUDIO_ROOT/frontend/package.json" ]; then
       if [ -w "$STUDIO_ROOT" ]; then
         npm --prefix "$STUDIO_ROOT/frontend" install --no-audit --no-fund >/dev/null
         npm --prefix "$STUDIO_ROOT/frontend" run build >/dev/null
+      elif [ -f "$STUDIO_CACHE/manifest.json" ]; then
+        STUDIO_SRC="$STUDIO_CACHE"
       else
         mkdir -p .arvo/studio/fe-work
         rm -rf .arvo/studio/fe-work/frontend
         cp -R "$STUDIO_ROOT/frontend" .arvo/studio/fe-work/frontend
         npm --prefix .arvo/studio/fe-work/frontend install --no-audit --no-fund >/dev/null
         npm --prefix .arvo/studio/fe-work/frontend run build >/dev/null
-        mkdir -p .arvo/studio/public
+        mkdir -p "$STUDIO_CACHE" .arvo/studio/public
+        cp -R .arvo/studio/fe-work/public/. "$STUDIO_CACHE/" 2>/dev/null || true
         cp -R .arvo/studio/fe-work/public/. .arvo/studio/public/
       fi
     fi
@@ -296,7 +302,7 @@ fn run_studio(
     return 0
   end
 
-  console.print("Arvo Studio v0.1")
+  console.print("Arvo Studio v0.2 (Arvo v0.7.0)")
   console.print("  App Dir: #{app_dir} (#{cfg.entry})")
   console.print("  Studio:  #{plan.studio_url}")
   if plan.vite_url is Some(vu)
@@ -364,5 +370,8 @@ test "StudioCmd parses flags, emits plan and supervisor scripts, and handles --d
   assert emitted.contains?("VITE_DEV_URL") and emitted.contains?("trap cleanup INT TERM EXIT") and
     emitted.contains?("studio_runner.py") and
     emitted.contains?("ARVO_STUDIO_RUNNER_TOKEN") and
+    emitted.contains?("studio-public-v0.7.0") and
+    emitted.contains?("MODB_PATH") and
+    emitted.contains?("MOBROWSE_PATH") and
     emitted.contains?("--unconfined")
 end

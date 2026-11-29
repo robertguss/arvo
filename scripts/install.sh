@@ -27,7 +27,7 @@ Options:
   --mo-version TAG         Pin mo release tag (e.g. v0.4.1 or 0.4.1)
   --modb-version TAG       Pin modb release tag (e.g. v0.9.0 or 0.9.0)
   --mobrowse-version TAG   Pin mobrowse release tag (e.g. v0.7.0 or 0.7.0)
-  --arvo-version TAG       Pin arvo release tag (e.g. v0.6.1 or 0.6.1)
+  --arvo-version TAG       Pin arvo release tag (e.g. v0.7.0 or 0.7.0)
   --dana-version TAG       Pin dana release tag (implies --with-dana)
   -h, --help               Show this help
 EOF
@@ -365,6 +365,14 @@ install_arvo() {
     rewrite_dep "$stage_dir/packages/arvo-mobrowse/tests/mo.toml" "mobrowse" "$PREFIX/share/mobrowse"
   fi
 
+  if command -v npm >/dev/null 2>&1 &&
+    [ -f "$stage_dir/packages/arvo-studio/frontend/package.json" ] &&
+    [ ! -f "$stage_dir/packages/arvo-studio/public/manifest.json" ]; then
+    say "Prebuilding Arvo Studio v0.2 frontend bundle..."
+    if npm --prefix "$stage_dir/packages/arvo-studio/frontend" install --no-audit --no-fund >/dev/null 2>&1; then
+      npm --prefix "$stage_dir/packages/arvo-studio/frontend" run build >/dev/null 2>&1 || true
+    fi
+  fi
   rm -rf "$PREFIX/share/arvo"
   mv "$stage_dir" "$PREFIX/share/arvo"
 

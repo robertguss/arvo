@@ -152,7 +152,7 @@ end
 
 fn overview_text() : Text
   """
-  # Build a finished Arvo application (`v0.6.1`)
+  # Build a finished Arvo application (`v0.7.0`)
 
   Arvo is a batteries-included, AI-first full-stack web framework on Mo (`mo serve`),
   pairing React 19 + Inertia v2 + Vite SSR prerendering with zero-Node production binaries.
@@ -231,7 +231,7 @@ fn overview_text() : Text
     seo = Seo.meta("Guide Demo").with_description("Single-binary Arvo starter.")
     cfg = Inertia.InertiaConfig(
       app_title: seo.title,
-      version: "0.6.1",
+      version: "0.7.0",
       vite_dev_url: None,
       entry_js: "/assets/main.js",
       entry_css: ["/assets/main.css"],
@@ -570,7 +570,7 @@ end
 
 fn module_catalog_text() : Text
   """
-  # Complete Arvo `v0.6.1` Module Catalog (`use ...`)
+  # Complete Arvo `v0.7.0` Module Catalog (`use ...`)
 
   - **Core (`lib/arvo/`, 41 DB-agnostic modules):** `Arvo.Action`, `Arvo.AgentRun`, `Arvo.Ai`, `Arvo.ApiTokens`,
     `Arvo.Auth`, `Arvo.AuthKit`, `Arvo.Billing`, `Arvo.Changeset`, `Arvo.Cookie`, `Arvo.Csrf`, `Arvo.DevDashboard`,

@@ -132,7 +132,7 @@ In Mo, `use Arvo.<...>.<Name>` binds the final segment `<Name>`.
 
 `arvo new --mobrowse` scaffolds both an in-process `test-mobrowse-e2e.mo` suite and an out-of-process `scripts/mobrowse-e2e.sh` live-server runner (`mo serve` + `mobrowse` CLI); for large `MoDB + Auth v2` apps, running `scripts/mobrowse-e2e.sh` keeps Arvo and MoBrowse in separate compilation units within `mo 0.4.x`'s lowering budget (`E1152`).
 
-### `@arvo/react` Kit (`packages/arvo-react/` — `v0.6.1`)
+### `@arvo/react` Kit (`packages/arvo-react/` — `v0.7.0`)
 
 Turnkey React 19 + Inertia v2 + TypeScript UI kit (`tsc -p tsconfig.build.json` -> `dist/`) exporting:
 - Auth & security pages: `LoginPage`, `RegisterPage`, `VerifyEmailPage`, `ForgotPasswordPage`, `ResetPasswordPage`, `MfaChallengePage`, `SecuritySettingsPage`
@@ -175,7 +175,7 @@ Requires [**Mo 0.4.1+**](https://github.com/robertguss/mo).
 
 - SQLite starter: [`examples/arvo-starter`](examples/arvo-starter/README.md)
 - MoDB starter: [`examples/arvo-modb-starter`](examples/arvo-modb-starter/README.md) (features `ReadFiles`-only `GET` routes, `Modb.Ledger`, `Arvo.Modb.Search`, `Arvo.Live` SSE on `303` redirects, `/mcp`, and `/__arvo`)
-- AI-first starter (`v0.6.1`): [`examples/arvo-ai-starter`](examples/arvo-ai-starter/README.md) (features `Arvo.Ai`, `Arvo.Modb.Rag`, `Arvo.Modb.Approvals`, `Arvo.Modb.Threads` SSE `Last-Event-ID` resume, `Arvo.Modb.AgentRuns` + `step_once` worker, Vite React 19 + SSR prerendering + `Arvo.Seo`, `Arvo.Billing` + `Arvo.Policy`, `Arvo.Metrics`, and `arvo eval --arvo-eval-report`)
+- AI-first starter (`v0.7.0`): [`examples/arvo-ai-starter`](examples/arvo-ai-starter/README.md) (features `Arvo.Ai`, `Arvo.Modb.Rag`, `Arvo.Modb.Approvals`, `Arvo.Modb.Threads` SSE `Last-Event-ID` resume, `Arvo.Modb.AgentRuns` + `step_once` worker, Vite React 19 + SSR prerendering + `Arvo.Seo`, `Arvo.Billing` + `Arvo.Policy`, `Arvo.Metrics`, and `arvo eval --arvo-eval-report`)
 
 ```bash
 # Scaffold a new full-stack app (interactive or scripted via bin/arvo or cmd/arvo)
@@ -190,9 +190,9 @@ cd my-app && ../bin/arvo dev
 Run pure-Mo commands directly via `mo run cmd/arvo/main.mo ...`, or invoke the host wrapper [`bin/arvo`](bin/arvo) (needed for `--emit-script` workflows that build frontends, vendor dependencies, SSH to `exe.dev` VMs, or run full project checks):
 
 ### App & `exe.dev` Deployment Commands
-- `arvo new <app-name> [--db modb|sqlite] [--auth full|allowlist|none] [--orgs] [--mcp] [--mobrowse] [--ai]` — scaffold a new Arvo + React app (plus optional `AGENTS.md`, `AGENTS`/AI helpers, and MoBrowse E2E + SEO suite `test-mobrowse-e2e.mo`)
+- `arvo new <app-name> [--blueprint ai-helpdesk|client-portal|paid-community] [--list-blueprints] [--db modb|sqlite] [--auth full|allowlist|none] [--orgs] [--mcp] [--mobrowse] [--ai]` — scaffold a new Arvo + React app or a production-verified **Business-in-a-Box** blueprint (`ai-helpdesk`, `client-portal`, `paid-community`) with `AGENTS.md`, `SecurityMatrix` tests, and MoBrowse E2E + SEO coverage
 - `arvo dev [--app DIR] [--port 8080] [--vite-port 5173] [--no-vite]` — run Vite HMR + `mo serve --watch`
-- `arvo studio [--app DIR] [--port 4170] [--vite] [--vite-port 5174]` — launch the local-first **Arvo Studio (`v0.1`)** builder (`packages/arvo-studio/`) with 2026 Qwen / US-ZDR / Anthropic presets, atomic checkpoints & 1-click undo, bounded auto-repair, Founder Launch Readiness tiles, and live MoBrowse desktop/mobile preview
+- `arvo studio [--app DIR] [--port 4170] [--vite] [--vite-port 5174]` — launch the local-first **Arvo Studio (`v0.2`)** builder (`packages/arvo-studio/`) with live `Arvo.Sse` progress streaming, expandable multi-file diffs, contract auto-sync (`arvo contracts` + `tsc --noEmit`), Visual Inspector (`.feature.md` specs, read-only SQLite/MoDB tables, `Modb.World` approvals), **Scaffold & Ship** (`arvo gen`, Verified Blueprints, `arvo build`/`deploy --blue-green`), atomic checkpoints & 1-click undo, bounded auto-repair, Founder Launch Readiness tiles, and live MoBrowse desktop/mobile preview
 - `arvo guide [--section NAME | --reference | --list | --error CODE] [--json]` — print the embedded Arvo agent guide, focused topic recipes, full module reference, or deterministic fixes for Mo/Arvo compiler errors
 - `arvo mcp [--app DIR]` — start the stdio JSON-RPC 2.0 MCP server (`arvo.guide`, `arvo.explain_error`, `arvo.status`, `arvo.contracts`, `arvo.verify`, `arvo.gen`, `arvo.doctor`, `arvo.eval`, `arvo://guide` resources) for IDEs & coding agents
 - `arvo gen <resource|auth|page|job|mcp-tool|ai-agent|approval-action> <Name> [fields...]` — generate explicit Mo handlers, AI agents, World approval actions, and React pages

@@ -72,7 +72,7 @@ end
 fn server_info() : Mcp.ServerInfo
   Mcp.ServerInfo(
     name: "arvo-dev-mcp",
-    version: "0.6.1",
+    version: "0.7.0",
     protocol_version: Mcp.default_protocol_version,
     instructions: Some(
       "Read arvo://guide (or call arvo.guide), use arvo.status, arvo.contracts, arvo.verify, arvo.gen, arvo.doctor, and arvo.eval instead of guessing routes or editing generated files manually, and call arvo.explain_error on compiler diagnostics."
