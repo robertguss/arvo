@@ -208,21 +208,70 @@ fn build_supervisor_script(plan: DevPlan) : Text
       #{export_block}
       mkdir -p #{shell_quote(plan.mailbox_dir)}
       VITE_PID=""
+      SERVE_PID=""
       cleanup() {
-        if [ -n "$VITE_PID" ]; then
-          kill "$VITE_PID" 2>/dev/null || true
-          wait "$VITE_PID" 2>/dev/null || true
-        fi
+        trap - INT TERM EXIT
+        for _pid in "$SERVE_PID" "$VITE_PID"; do
+          if [ -n "$_pid" ]; then
+            kill -TERM "$_pid" 2>/dev/null || true
+          fi
+        done
+        for _w in 1 2 3 4 5 6; do
+          _alive=0
+          for _pid in "$SERVE_PID" "$VITE_PID"; do
+            if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+              _alive=1
+            fi
+          done
+          [ "$_alive" = "0" ] && break
+          sleep 0.1
+        done
+        for _pid in "$SERVE_PID" "$VITE_PID"; do
+          if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+            kill -KILL "$_pid" 2>/dev/null || true
+          fi
+        done
+        wait 2>/dev/null || true
       }
-      trap cleanup INT TERM EXIT
+      on_signal() {
+        cleanup
+        exit 130
+      }
+      trap on_signal INT TERM
+      trap cleanup EXIT
       #{vcmd} &
       VITE_PID=$!
-      exec #{plan.backend_cmd}
+      #{plan.backend_cmd} &
+      SERVE_PID=$!
+      wait "$SERVE_PID"
       """
     None: """
       #{export_block}
       mkdir -p #{shell_quote(plan.mailbox_dir)}
-      exec #{plan.backend_cmd}
+      SERVE_PID=""
+      cleanup() {
+        trap - INT TERM EXIT
+        if [ -n "$SERVE_PID" ]; then
+          kill -TERM "$SERVE_PID" 2>/dev/null || true
+          for _w in 1 2 3 4 5 6; do
+            kill -0 "$SERVE_PID" 2>/dev/null || break
+            sleep 0.1
+          done
+          if kill -0 "$SERVE_PID" 2>/dev/null; then
+            kill -KILL "$SERVE_PID" 2>/dev/null || true
+          fi
+          wait "$SERVE_PID" 2>/dev/null || true
+        fi
+      }
+      on_signal() {
+        cleanup
+        exit 130
+      }
+      trap on_signal INT TERM
+      trap cleanup EXIT
+      #{plan.backend_cmd} &
+      SERVE_PID=$!
+      wait "$SERVE_PID"
       """
   end
 end
@@ -318,14 +367,14 @@ test "DevCmd parses ports, validates conflicts, builds Vite + mo serve superviso
   assert parse_dev_args(["--emit-script"]) is Ok(emit_args) and emit_args.emit_script?
   c_emit = Console.fake()
   assert run_dev(".", emit_args, files, Command.fake(Command.replies([])), Env.of({}), c_emit) == 0
-  assert (c_emit.printed.first or "").contains?("exec mo serve --watch --bind 127.0.0.1")
+  assert (c_emit.printed.first or "").contains?("mo serve --watch --bind 127.0.0.1")
 
   cfg = Config.default_config()
   plan = build_dev_plan("examples/demo", parsed, cfg, files.read_only, Env.of({}))
   script = build_supervisor_script(plan)
   assert script.contains?("export ARVO_DEV='1'")
   assert script.contains?("export ARVO_DEV_MAILBOX='.arvo/mailbox'")
-  assert script.contains?("trap cleanup INT TERM EXIT")
+  assert script.contains?("trap on_signal INT TERM") and script.contains?("kill -KILL")
 
   assert parse_dev_args(["--no-vite"]) is Ok(parsed_no_vite)
   plan_no_vite = build_dev_plan("examples/demo", parsed_no_vite, cfg, files.read_only, Env.of({}))

@@ -211,20 +211,35 @@ fn build_studio_script(plan: StudioPlan) : Text
     SERVE_PID=""
     VITE_PID=""
     cleanup() {
-      if [ -n "$SERVE_PID" ]; then
-        kill "$SERVE_PID" 2>/dev/null || true
-        wait "$SERVE_PID" 2>/dev/null || true
-      fi
-      if [ -n "$VITE_PID" ]; then
-        kill "$VITE_PID" 2>/dev/null || true
-        wait "$VITE_PID" 2>/dev/null || true
-      fi
-      if [ -n "$RUNNER_PID" ]; then
-        kill "$RUNNER_PID" 2>/dev/null || true
-        wait "$RUNNER_PID" 2>/dev/null || true
-      fi
+      trap - INT TERM EXIT
+      for _pid in "$SERVE_PID" "$VITE_PID" "$RUNNER_PID"; do
+        if [ -n "$_pid" ]; then
+          kill -TERM "$_pid" 2>/dev/null || true
+        fi
+      done
+      for _w in 1 2 3 4 5 6; do
+        _alive=0
+        for _pid in "$SERVE_PID" "$VITE_PID" "$RUNNER_PID"; do
+          if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+            _alive=1
+          fi
+        done
+        [ "$_alive" = "0" ] && break
+        sleep 0.1
+      done
+      for _pid in "$SERVE_PID" "$VITE_PID" "$RUNNER_PID"; do
+        if [ -n "$_pid" ] && kill -0 "$_pid" 2>/dev/null; then
+          kill -KILL "$_pid" 2>/dev/null || true
+        fi
+      done
+      wait 2>/dev/null || true
     }
-    trap cleanup INT TERM EXIT
+    on_signal() {
+      cleanup
+      exit 130
+    }
+    trap on_signal INT TERM
+    trap cleanup EXIT
     if command -v python3 >/dev/null 2>&1 && [ -f "$STUDIO_ROOT/studio_runner.py" ]; then
       ARVO_STUDIO_RUNNER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
       export ARVO_STUDIO_RUNNER_TOKEN
@@ -367,7 +382,8 @@ test "StudioCmd parses flags, emits plan and supervisor scripts, and handles --d
   ) ==
     0
   emitted = c_emit.printed.first or ""
-  assert emitted.contains?("VITE_DEV_URL") and emitted.contains?("trap cleanup INT TERM EXIT") and
+  assert emitted.contains?("VITE_DEV_URL") and emitted.contains?("trap on_signal INT TERM") and
+    emitted.contains?("kill -KILL") and
     emitted.contains?("studio_runner.py") and
     emitted.contains?("ARVO_STUDIO_RUNNER_TOKEN") and
     emitted.contains?("studio-public-v0.7.0") and

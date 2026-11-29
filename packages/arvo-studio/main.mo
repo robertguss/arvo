@@ -1,4 +1,4 @@
-## Single-binary local Arvo Studio v0.1 HTTP + Inertia v2 + Vite/shadcn workspace server.
+## Single-binary local Arvo Studio v0.2 HTTP + Inertia v2 + Vite/shadcn workspace server.
 module Main
 use Arvo.WebTest
 use Command
@@ -12,6 +12,7 @@ api
   static "/evidence" from ".arvo/evidence"
 
   get "/" Routes.home
+  get "/favicon.ico" Routes.favicon
   get "/healthz" Routes.healthz
   get "/api/studio/events" Routes.stream_events
   get "/api/studio/state" Routes.get_state
@@ -96,6 +97,9 @@ test "Arvo Studio API serves Inertia UI, enforces path safety, edits via prompt,
 
   hz_res = WebTest.get(guest, app, "/healthz").1
   assert hz_res.status == 200 and hz_res.text.contains?("\"status\":\"ok\"")
+
+  fav_res = WebTest.get(guest, app, "/favicon.ico").1
+  assert fav_res.status == 204
 
   st_res = WebTest.get(guest, app, "/api/studio/state").1
   assert st_res.status == 200 and st_res.text.contains?("\"app_name\":\"demo-app\"") and

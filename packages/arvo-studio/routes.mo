@@ -1,7 +1,8 @@
-## HTTP/Inertia route handlers and typed contracts for Arvo Studio v0.1.
+## HTTP/Inertia route handlers and typed contracts for Arvo Studio v0.2.
 module Routes
 expose contracts,
 home,
+favicon,
 healthz,
 stream_events,
 get_state,
@@ -215,6 +216,11 @@ fn home(req: Api.Request, rf: ReadFiles, env: Env) : Result(Api.Response, Studio
   props = StudioModels.StudioPageProps(initial_state: ws)
   shared = StudioModels.StudioSharedProps(app_name: ws.app_name, version: "0.7.0")
   Ok(Inertia.render_page(req, cfg, "Studio", props, shared))
+end
+
+## Silences default browser `/favicon.ico` requests with a cached 204 response.
+fn favicon(_req: Api.Request) : Result(Api.Response, StudioModels.StudioError)
+  Ok(Api.Response(status: 204, headers: [("Cache-Control", "public, max-age=86400")], body: "".bytes))
 end
 
 ## Liveness endpoint used by `arvo studio` and smoke checks.
