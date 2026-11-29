@@ -132,7 +132,7 @@ In Mo, `use Arvo.<...>.<Name>` binds the final segment `<Name>`.
 
 `arvo new --mobrowse` scaffolds both an in-process `test-mobrowse-e2e.mo` suite and an out-of-process `scripts/mobrowse-e2e.sh` live-server runner (`mo serve` + `mobrowse` CLI); for large `MoDB + Auth v2` apps, running `scripts/mobrowse-e2e.sh` keeps Arvo and MoBrowse in separate compilation units within `mo 0.4.x`'s lowering budget (`E1152`).
 
-### `@arvo/react` Kit (`packages/arvo-react/` — `v0.7.0`)
+### `@arvo/react` Kit (`packages/arvo-react/` — `v0.7.1`)
 
 Turnkey React 19 + Inertia v2 + TypeScript UI kit (`tsc -p tsconfig.build.json` -> `dist/`) exporting:
 - Auth & security pages: `LoginPage`, `RegisterPage`, `VerifyEmailPage`, `ForgotPasswordPage`, `ResetPasswordPage`, `MfaChallengePage`, `SecuritySettingsPage`
@@ -175,7 +175,7 @@ Requires [**Mo 0.4.1+**](https://github.com/robertguss/mo).
 
 - SQLite starter: [`examples/arvo-starter`](examples/arvo-starter/README.md)
 - MoDB starter: [`examples/arvo-modb-starter`](examples/arvo-modb-starter/README.md) (features `ReadFiles`-only `GET` routes, `Modb.Ledger`, `Arvo.Modb.Search`, `Arvo.Live` SSE on `303` redirects, `/mcp`, and `/__arvo`)
-- AI-first starter (`v0.7.0`): [`examples/arvo-ai-starter`](examples/arvo-ai-starter/README.md) (features `Arvo.Ai`, `Arvo.Modb.Rag`, `Arvo.Modb.Approvals`, `Arvo.Modb.Threads` SSE `Last-Event-ID` resume, `Arvo.Modb.AgentRuns` + `step_once` worker, Vite React 19 + SSR prerendering + `Arvo.Seo`, `Arvo.Billing` + `Arvo.Policy`, `Arvo.Metrics`, and `arvo eval --arvo-eval-report`)
+- AI-first starter (`v0.7.1`): [`examples/arvo-ai-starter`](examples/arvo-ai-starter/README.md) (features `Arvo.Ai`, `Arvo.Modb.Rag`, `Arvo.Modb.Approvals`, `Arvo.Modb.Threads` SSE `Last-Event-ID` resume, `Arvo.Modb.AgentRuns` + `step_once` worker, Vite React 19 + SSR prerendering + `Arvo.Seo`, `Arvo.Billing` + `Arvo.Policy`, `Arvo.Metrics`, and `arvo eval --arvo-eval-report`)
 
 ```bash
 # Scaffold a new full-stack app (interactive or scripted via bin/arvo or cmd/arvo)

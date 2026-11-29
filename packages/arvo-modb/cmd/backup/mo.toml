@@ -1,6 +1,6 @@
 [package]
 name = "arvo-modb-backup-cli"
-version = "0.7.0"
+version = "0.7.1"
 
 [dependencies]
 arvo = { path = "../../../.." }
