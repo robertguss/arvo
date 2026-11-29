@@ -368,7 +368,7 @@ install_arvo() {
   if command -v npm >/dev/null 2>&1 &&
     [ -f "$stage_dir/packages/arvo-studio/frontend/package.json" ] &&
     [ ! -f "$stage_dir/packages/arvo-studio/public/manifest.json" ]; then
-    say "Prebuilding Arvo Studio v0.2 frontend bundle..."
+    printf '==> Prebuilding Arvo Studio v0.2 frontend bundle...\n'
     if npm --prefix "$stage_dir/packages/arvo-studio/frontend" install --no-audit --no-fund >/dev/null 2>&1; then
       npm --prefix "$stage_dir/packages/arvo-studio/frontend" run build >/dev/null 2>&1 || true
     fi
