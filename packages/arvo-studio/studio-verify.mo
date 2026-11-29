@@ -665,19 +665,28 @@ fn explain_errors(cmd: Command, net: Network, env: Env, codes: List(Text), raw_e
   end
 end
 
-## Loads compact `mo guide` + `arvo guide` text to ground small local models.
+## Loads compact Mo syntax rules + `arvo guide` text to ground small local models without prompt bloat.
 fn load_guide_context(cmd: Command, net: Network, env: Env) : Text
   if call_runner(env, net, "/run/guide", Json.Object({}), 30) is Some(r_res)
     if r_res is Ok(doc)
       return (doc.text_at("text") or "").trim
     end
   end
-  var parts = []
-  if cmd.allow_programs(["mo"]).run("mo", ["guide"], 30.seconds) is Ok(mo_g) and mo_g.ok?
-    parts = parts.append("## Mo Language Guide (`mo guide`)\n\n#{mo_g.stdout.trim}")
-  end
-  if run_arvo_cli(cmd, env, ["guide"], 30) is Ok(arvo_g) and arvo_g.ok?
+  cheat_sheet = """
+    ## Mo Core Syntax Quick Rules
+    - Bindings: `x = 1` (immutable), `var x = 1` (mutable local). Blocks end with `end` (no `{}` braces).
+    - Functions: `fn name(a: Text) : Result(Api.Response, AppError) ... end` (last expression returns; early return `return val`).
+    - `?`-named functions MUST return `Bool` (E0059). No `_` wildcard on choice enums (E0068: match every variant).
+    - Unwrap `Option`/`Bool` with `or` (`opt or fallback`); unwrap `Result` with `try` or `case ... Ok/Error` (never `or` on Result, E0074).
+    - Unused imports fail compilation (`E0093`). Never use reserved words (`service`, `type`, `class`, `in`, `is`, `module`, `end`) as struct fields.
+    """
+  var parts = [cheat_sheet.trim]
+  if run_arvo_cli(cmd, env, ["guide"], 30) is Ok(arvo_g) and arvo_g.ok? and
+    not arvo_g.stdout.trim.empty?
     parts = parts.append("## Arvo Framework Guide (`arvo guide`)\n\n#{arvo_g.stdout.trim}")
+  else if cmd.allow_programs(["mo"]).run("mo", ["guide"], 30.seconds) is Ok(mo_g) and mo_g.ok?
+    excerpt = Text.from_chars(mo_g.stdout.trim.chars.take(3000))
+    parts = parts.append("## Mo Language Guide (`mo guide` excerpt)\n\n#{excerpt}")
   end
   parts.join("\n\n---\n\n")
 end

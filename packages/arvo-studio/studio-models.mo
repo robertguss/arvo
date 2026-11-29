@@ -577,15 +577,15 @@ fn default_presets() : List(ModelPreset)
   [
     ModelPreset(
       id: "qwen3.8-27b-mlx",
-      label: "Qwen3.8-27B MLX (Ollama Local)",
+      label: "Qwen3.8-27B (Ollama Local)",
       provider: "openai",
       base_url: "http://127.0.0.1:11434/v1",
-      model: "qwen3.8:27b-mlx",
-      reasoning_effort: "low",
+      model: "qwen3.8:27b",
+      reasoning_effort: "none",
       api_key_env: "",
       price_in_micro_usd: 0,
       price_out_micro_usd: 0,
-      ram_hint: "32 GB+ Mac (recommended 27B dense, ~18 GB weights)",
+      ram_hint: "32 GB+ Mac (recommended 27B dense, ~18 GB weights, No Think default)",
       local?: true
     ),
     ModelPreset(
@@ -594,11 +594,11 @@ fn default_presets() : List(ModelPreset)
       provider: "openai",
       base_url: "http://127.0.0.1:11434/v1",
       model: "qwen3.6:35b-a3b",
-      reasoning_effort: "low",
+      reasoning_effort: "none",
       api_key_env: "",
       price_in_micro_usd: 0,
       price_out_micro_usd: 0,
-      ram_hint: "32-36 GB Mac (3B active MoE, fast decode)",
+      ram_hint: "32-36 GB Mac (3B active MoE, fast decode, No Think default)",
       local?: true
     ),
     ModelPreset(
@@ -620,11 +620,11 @@ fn default_presets() : List(ModelPreset)
       provider: "openai",
       base_url: "http://127.0.0.1:11434/v1",
       model: "qwen3-coder-next",
-      reasoning_effort: "low",
+      reasoning_effort: "none",
       api_key_env: "",
       price_in_micro_usd: 0,
       price_out_micro_usd: 0,
-      ram_hint: "64 GB+ Mac (~44-48 GB 4-bit weights)",
+      ram_hint: "64 GB+ Mac (~44-48 GB 4-bit weights, No Think default)",
       local?: true
     ),
     ModelPreset(
@@ -633,11 +633,11 @@ fn default_presets() : List(ModelPreset)
       provider: "openai",
       base_url: "http://127.0.0.1:11434/v1",
       model: "qwen3.8-flash-next",
-      reasoning_effort: "low",
+      reasoning_effort: "none",
       api_key_env: "",
       price_in_micro_usd: 0,
       price_out_micro_usd: 0,
-      ram_hint: "96-128 GB+ Mac (sparse GDN+QSA MoE preview)",
+      ram_hint: "96-128 GB+ Mac (sparse GDN+QSA MoE, No Think default)",
       local?: true
     ),
     ModelPreset(
@@ -729,8 +729,8 @@ fn default_model_config() : StudioModelConfig
   StudioModelConfig(
     provider: "openai",
     base_url: "http://127.0.0.1:11434/v1",
-    model: "qwen3.8:27b-mlx",
-    reasoning_effort: "low",
+    model: "qwen3.8:27b",
+    reasoning_effort: "none",
     api_key_env: "",
     price_in_micro_usd: 0,
     price_out_micro_usd: 0,
@@ -804,6 +804,7 @@ test "StudioModels validates paths, checkpoint IDs, preview routes, and round-tr
   files = Files.in_memory({})
   assert save_session(files, s) is Ok(Unit)
   loaded = load_session(files.read_only)
-  assert loaded.config.model == "qwen3.8:27b-mlx"
+  assert loaded.config.model == "qwen3.8:27b"
+  assert loaded.config.reasoning_effort == "none"
   assert default_presets().size >= 8
 end

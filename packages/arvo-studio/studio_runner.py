@@ -208,6 +208,16 @@ def handle_check_test(cwd: pathlib.Path, mo_bin: str, body: dict[str, Any]) -> d
     }
 
 
+MO_CORE_CHEAT_SHEET = """## Mo Core Syntax Quick Rules
+- Bindings: `x = 1` (immutable), `var x = 1` (mutable local). Blocks end with `end` (no `{}` braces).
+- Functions: `fn name(a: Text) : Result(Api.Response, AppError) ... end` (last expression returns; early return `return val`).
+- `?`-named functions MUST return `Bool` (E0059). No `_` wildcard on choice enums (E0068: match every variant).
+- Unwrap `Option`/`Bool` with `or` (`opt or fallback`); unwrap `Result` with `try` or `case ... Ok/Error` (never `or` on Result, E0074).
+- Unused imports fail compilation (`E0093`). Never use reserved words (`service`, `type`, `class`, `in`, `is`, `module`, `end`) as struct fields.
+- Multi-line blocks for `if cond ... else ... end`; single-line `if cond: a else: b` requires `else:`.
+- `Modb.with_*_lock` cannot capture mutable vars or return closures (`E0091`)."""
+
+
 def handle_guide(arvo_root: pathlib.Path, mo_bin: str, body: dict[str, Any]) -> dict[str, Any]:
     err_query = str(body.get("error") or "").strip()
     arvo_main = str(arvo_root / "cmd/arvo/main.mo")
@@ -215,13 +225,14 @@ def handle_guide(arvo_root: pathlib.Path, mo_bin: str, body: dict[str, Any]) -> 
         p = run_sub([mo_bin, "run", arvo_main, "guide", "--error", err_query[:300]], arvo_root, timeout=30)
         return {"text": p.stdout.strip() if p.returncode == 0 else ""}
 
-    parts: list[str] = []
-    mo_g = run_sub([mo_bin, "guide"], arvo_root, timeout=30)
-    if mo_g.returncode == 0 and mo_g.stdout.strip():
-        parts.append("## Mo Language Guide (`mo guide`)\n\n" + mo_g.stdout.strip())
+    parts: list[str] = [MO_CORE_CHEAT_SHEET]
     arvo_g = run_sub([mo_bin, "run", arvo_main, "guide"], arvo_root, timeout=30)
     if arvo_g.returncode == 0 and arvo_g.stdout.strip():
         parts.append("## Arvo Framework Guide (`arvo guide`)\n\n" + arvo_g.stdout.strip())
+    else:
+        mo_g = run_sub([mo_bin, "guide"], arvo_root, timeout=30)
+        if mo_g.returncode == 0 and mo_g.stdout.strip():
+            parts.append("## Mo Language Guide (`mo guide` excerpt)\n\n" + mo_g.stdout.strip()[:3000])
     return {"text": "\n\n---\n\n".join(parts)}
 
 

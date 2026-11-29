@@ -81,13 +81,27 @@ async function callStudioApi<K extends ArvoRouteName>(
   const text = await resp.text();
   const parsed = text ? JSON.parse(text) : {};
   if (!resp.ok) {
-    const errObj = parsed as ArvoRouteErrors[K] | { message?: string };
+    const errObj = parsed as ArvoRouteErrors[K] & {
+      error?: string;
+      message?: string;
+      reason?: string;
+      detail?: string | { reason?: string; error?: string };
+    };
+    const detailReason =
+      typeof errObj?.detail === "string"
+        ? errObj.detail
+        : typeof errObj?.detail === "object" && errObj.detail !== null
+          ? errObj.detail.reason || errObj.detail.error || ""
+          : "";
     const reason =
+      detailReason ||
       ("bad_request" in errObj && errObj.bad_request?.reason) ||
       ("forbidden" in errObj && errObj.forbidden?.reason) ||
       ("missing_path" in errObj && errObj.missing_path?.reason) ||
       ("server_error" in errObj && errObj.server_error?.reason) ||
-      ("message" in errObj && errObj.message) ||
+      errObj?.reason ||
+      errObj?.message ||
+      errObj?.error ||
       `HTTP ${resp.status}`;
     throw new Error(reason);
   }
@@ -108,6 +122,24 @@ function tileBadgeLabel(status: string): string {
   if (status === "ready") return "READY";
   if (status === "attention") return "NEEDS ATTENTION";
   return "NOT RUN";
+}
+
+function fileContextRank(path: string, entryFile: string): number {
+  if (path === entryFile) return 0;
+  if (!path.includes("/") && path.endsWith(".mo")) return 1;
+  if (path.endsWith(".mo")) return 2;
+  if (path.startsWith("specs/") && path.endsWith(".feature.md")) return 3;
+  if (path.startsWith("frontend/src/pages/")) return 4;
+  return 5;
+}
+
+function prioritizeWorkspaceFiles(files: string[], entryFile: string): string[] {
+  return [...files].sort((a, b) => {
+    const ra = fileContextRank(a, entryFile);
+    const rb = fileContextRank(b, entryFile);
+    if (ra !== rb) return ra - rb;
+    return a.localeCompare(b);
+  });
 }
 
 export default function Studio({ initial_state }: StudioPageProps) {
@@ -133,7 +165,13 @@ export default function Studio({ initial_state }: StudioPageProps) {
   const [savingCfg, setSavingCfg] = useState(false);
 
   const [prompt, setPrompt] = useState("");
-  const [targetFiles, setTargetFiles] = useState<string[]>([initial_state.entry_file]);
+  const [targetFiles, setTargetFiles] = useState<string[]>(() => {
+    const initial = [initial_state.entry_file];
+    if (initial_state.files.includes("routes.mo") && !initial.includes("routes.mo")) {
+      initial.push("routes.mo");
+    }
+    return initial;
+  });
   const [sendingPrompt, setSendingPrompt] = useState(false);
 
   const [verifyingTier, setVerifyingTier] = useState<string | null>(null);
@@ -156,6 +194,7 @@ export default function Studio({ initial_state }: StudioPageProps) {
   const [sseConnected, setSseConnected] = useState(false);
   const [liveProgress, setLiveProgress] = useState<ProgressEventItem[]>([]);
   const [openDiffTurns, setOpenDiffTurns] = useState<Record<string, boolean>>({});
+  const [lastPromptError, setLastPromptError] = useState<string | null>(null);
 
   const [inspector, setInspector] = useState<InspectorData | null>(null);
   const [loadingInspector, setLoadingInspector] = useState(false);
@@ -224,6 +263,7 @@ export default function Studio({ initial_state }: StudioPageProps) {
     if (!sendingPrompt) return;
     let cancelled = false;
     const poll = async () => {
+      if (typeof document !== "undefined" && document.hidden) return;
       try {
         const p = await callStudioApi("studio.progress");
         if (!cancelled) setLiveProgress(p.events);
@@ -232,7 +272,7 @@ export default function Studio({ initial_state }: StudioPageProps) {
       }
     };
     void poll();
-    const timer = setInterval(() => void poll(), 450);
+    const timer = setInterval(() => void poll(), 2500);
     return () => {
       cancelled = true;
       clearInterval(timer);
@@ -402,6 +442,8 @@ export default function Studio({ initial_state }: StudioPageProps) {
     if (!text) return;
     setSendingPrompt(true);
     setBanner(null);
+    setLastPromptError(null);
+    setLiveProgress([]);
     try {
       if (configDirty) {
         await saveModelConfig();
@@ -417,6 +459,9 @@ export default function Studio({ initial_state }: StudioPageProps) {
         checkpoints: res.checkpoints,
         files: res.files,
       }));
+      if (res.turn.diffs && res.turn.diffs.length > 0) {
+        setOpenDiffTurns((prev) => ({ ...prev, [res.turn.id]: true }));
+      }
       if (!overridePrompt) setPrompt("");
       if (selectedFile && res.turn.files_written.includes(selectedFile)) {
         void openFile(selectedFile);
@@ -428,7 +473,9 @@ export default function Studio({ initial_state }: StudioPageProps) {
           : `Stopped after ${res.turn.turns} attempt(s) — check trace and restore or refine prompt.`,
       });
     } catch (err) {
-      setBanner({ kind: "error", text: err instanceof Error ? err.message : "Prompt turn failed" });
+      const msg = err instanceof Error ? err.message : "Prompt turn failed";
+      setLastPromptError(msg);
+      setBanner({ kind: "error", text: msg });
     } finally {
       setSendingPrompt(false);
     }
@@ -542,6 +589,10 @@ export default function Studio({ initial_state }: StudioPageProps) {
   const spend = state.session.spend;
   const preview = state.session.last_preview;
   const fileDirty = fileContent !== savedContent;
+  const sortedContextFiles = useMemo(
+    () => prioritizeWorkspaceFiles(state.files, state.entry_file),
+    [state.files, state.entry_file]
+  );
 
   return (
     <div className="min-h-screen flex flex-col bg-background text-foreground">
@@ -753,6 +804,20 @@ export default function Studio({ initial_state }: StudioPageProps) {
                         </Badge>
                       ))}
                     </div>
+                    {turn.attempts.some((a) => !a["passed?"] && a.detail) && (
+                      <div className="space-y-1">
+                        {turn.attempts
+                          .filter((a) => !a["passed?"] && a.detail)
+                          .map((a) => (
+                            <pre
+                              key={`${turn.id}-err-${a.turn}`}
+                              className="rounded bg-destructive/5 border border-destructive/20 p-2 text-[10px] font-mono text-destructive overflow-x-auto max-h-28 whitespace-pre-wrap"
+                            >
+                              {`T${a.turn} (${a.stage}): ${a.detail}`}
+                            </pre>
+                          ))}
+                      </div>
+                    )}
                     <div className="flex items-center justify-between pt-1 text-[11px] text-muted-foreground">
                       <span>
                         {turn.files_written.join(", ") || "no files"} · {turn.input_tokens + turn.output_tokens} tok
@@ -827,6 +892,41 @@ export default function Studio({ initial_state }: StudioPageProps) {
                   </div>
                 ))
               )}
+              {!sendingPrompt && lastPromptError && (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-destructive">
+                      <AlertTriangle className="size-3.5 shrink-0" />
+                      Builder request failed
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-5 px-1.5 text-[11px]"
+                      onClick={() => setLastPromptError(null)}
+                    >
+                      Dismiss
+                    </Button>
+                  </div>
+                  <p className="text-xs font-mono text-destructive break-words">{lastPromptError}</p>
+                  {(/timedout|timeout|refused|180/i.test(lastPromptError)) && (
+                    <p className="text-[11px] text-muted-foreground">
+                      Tip: Ensure Ollama is running (`ollama serve`) and try setting Thinking to{" "}
+                      <strong>No Think</strong> in the header for faster local responses.
+                    </p>
+                  )}
+                  {liveProgress.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-1">
+                      {liveProgress.map((ev) => (
+                        <Badge key={`err-${ev.run_id}-${ev.seq}`} variant="outline" className="text-[10px] font-mono">
+                          {ev.turn > 0 ? `T${ev.turn}: ` : ""}
+                          {ev.stage}
+                        </Badge>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
               {sendingPrompt && (
                 <div className="rounded-lg border border-border bg-muted/50 p-3 space-y-2">
                   <div className="flex items-center gap-2 text-xs font-medium">
@@ -854,7 +954,7 @@ export default function Studio({ initial_state }: StudioPageProps) {
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-1">
                 <span className="text-[11px] text-muted-foreground mr-1">Context files:</span>
-                {state.files.slice(0, 8).map((f) => {
+                {sortedContextFiles.slice(0, 8).map((f) => {
                   const selected = targetFiles.includes(f);
                   return (
                     <button
