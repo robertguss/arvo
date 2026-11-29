@@ -15,7 +15,13 @@ with_scope,
 with_min_role,
 with_sudo,
 with_mfa,
+with_title,
 with_read_only,
+with_destructive,
+with_idempotent,
+with_open_world,
+with_output_schema,
+with_read_only_annotations,
 with_rate_limit,
 with_audit_action,
 with_live_topics,
@@ -51,13 +57,18 @@ use Json
 ## Declarative specification shared by Inertia handlers, JSON endpoints, OpenAPI, and MCP tools.
 struct ActionSpec(I)
   name: Text
+  title: Option(Text)
   description: Text
   input_schema: Json
+  output_schema: Option(Json)
   required_scope: Option(Text)
   min_role: Option(Orgs.OrgRole)
   require_sudo_max_age_seconds: Option(Int)
   require_mfa?: Bool
   read_only?: Bool
+  destructive_hint: Option(Bool)
+  idempotent_hint: Option(Bool)
+  open_world_hint: Option(Bool)
   rate_limit: Option((Text, RateLimit.LimitRule))
   audit_action: Option(Text)
   live_topics: List(Text)
@@ -103,13 +114,18 @@ fn define(name: Text, description: Text, validate: fn(I) : Changeset.Changeset(I
   audit_name = if clean_name.empty?: None else: Some(clean_name)
   ActionSpec(
     name: clean_name,
+    title: None,
     description: description.trim,
     input_schema: Json.schema[I](),
+    output_schema: None,
     required_scope: None,
     min_role: None,
     require_sudo_max_age_seconds: None,
     require_mfa?: false,
     read_only?: false,
+    destructive_hint: None,
+    idempotent_hint: None,
+    open_world_hint: None,
     rate_limit: None,
     audit_action: audit_name,
     live_topics: [],
@@ -186,10 +202,60 @@ fn with_mfa(spec: ActionSpec(I), required?: Bool) : ActionSpec(I)
   next
 end
 
+## Sets a human-readable display `title` (propagated to MCP `ToolDef.title` and `annotations.title`).
+fn with_title(spec: ActionSpec(I), title: Text) : ActionSpec(I)
+  var next = spec
+  clean = title.trim
+  next.title = if clean.empty?
+    None
+  else
+    Some(clean)
+  end
+  next
+end
+
 ## Marks the action read-only (propagated to MCP `readOnlyHint` and OpenAPI metadata).
 fn with_read_only(spec: ActionSpec(I), read_only?: Bool) : ActionSpec(I)
   var next = spec
   next.read_only? = read_only?
+  next
+end
+
+## Sets MCP `destructiveHint` annotation on `spec`.
+fn with_destructive(spec: ActionSpec(I), destructive?: Bool) : ActionSpec(I)
+  var next = spec
+  next.destructive_hint = Some(destructive?)
+  next
+end
+
+## Sets MCP `idempotentHint` annotation on `spec`.
+fn with_idempotent(spec: ActionSpec(I), idempotent?: Bool) : ActionSpec(I)
+  var next = spec
+  next.idempotent_hint = Some(idempotent?)
+  next
+end
+
+## Sets MCP `openWorldHint` annotation on `spec`.
+fn with_open_world(spec: ActionSpec(I), open_world?: Bool) : ActionSpec(I)
+  var next = spec
+  next.open_world_hint = Some(open_world?)
+  next
+end
+
+## Attaches an optional MCP/OpenAPI JSON output schema for `O` onto `spec`.
+fn with_output_schema(spec: ActionSpec(I), schema: Json) : ActionSpec(I)
+  var next = spec
+  next.output_schema = Some(schema)
+  next
+end
+
+## Convenience marker setting full read-only MCP hints (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`).
+fn with_read_only_annotations(spec: ActionSpec(I)) : ActionSpec(I)
+  var next = spec
+  next.read_only? = true
+  next.destructive_hint = Some(false)
+  next.idempotent_hint = Some(true)
+  next.open_world_hint = Some(false)
   next
 end
 
@@ -230,13 +296,23 @@ fn with_approval_required(spec: ActionSpec(I), ttl_seconds: Option(Int)) : Actio
   next
 end
 
-## Projects `spec` into an `Arvo.Mcp.ToolDef` preserving schema and `readOnlyHint`.
+## Projects `spec` into an `Arvo.Mcp.ToolDef` preserving schema, title, output schema, and full `ToolAnnotations`.
 fn to_mcp_tool(spec: ActionSpec(I)) : Mcp.ToolDef
+  ann = Mcp.ToolAnnotations(
+    title: spec.title,
+    read_only_hint: Some(spec.read_only?),
+    destructive_hint: spec.destructive_hint,
+    idempotent_hint: spec.idempotent_hint,
+    open_world_hint: spec.open_world_hint
+  )
   Mcp.ToolDef(
     name: spec.name,
+    title: spec.title,
     description: spec.description,
     input_schema: spec.input_schema,
-    read_only?: spec.read_only?
+    output_schema: spec.output_schema,
+    read_only?: spec.read_only?,
+    annotations: ann
   )
 end
 
@@ -687,4 +763,14 @@ test "Arvo.Action defines unified schema, enforces Policy gates fail-closed, and
   assert Sse.published_events(m_pend).size == 2
   i_unauth = inertia_error(Unauthenticated, Api.get("/bills"), rng, kr, cfg, "/bills", "/login")
   assert i_unauth.header("Location") == Some("/login")
+
+  ro_spec = define("corpus.get", "Read canonical verse", validate_demo_pay)
+    .with_title("Get Verse")
+    .with_read_only_annotations
+  ro_tool = to_mcp_tool(ro_spec)
+  assert ro_tool.title == Some("Get Verse")
+  assert ro_tool.read_only?
+  assert ro_tool.annotations.destructive_hint == Some(false)
+  assert ro_tool.annotations.idempotent_hint == Some(true)
+  assert ro_tool.annotations.open_world_hint == Some(false)
 end

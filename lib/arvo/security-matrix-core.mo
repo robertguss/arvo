@@ -3,10 +3,12 @@
 ## checks directly from `app.routes()` and `app.openapi_json()`.
 module Arvo.SecurityMatrixCore
 expose AuditConfig(..),
+McpAuditConfig(..),
 AuditCheckKind(..),
 AuditFinding(..),
 AuditReport(..),
 default_config,
+default_mcp_audit_config,
 substitute_params,
 synthesize_schema_sample_named,
 synthesize_schema_sample,
@@ -30,7 +32,8 @@ assert_clean,
 strict_json_probe_findings,
 check_routes_and_openapi,
 check_security_headers,
-run_app
+run_app,
+audit_mcp_endpoint
 use Api
 use Arvo.WebTest
 use Json
@@ -63,6 +66,24 @@ enum AuditCheckKind
   QueryBudgetRespected
   StorageIntegrityValid
   SecurityHeadersPresent
+  McpOriginRejected
+  McpProtocolNegotiated
+  McpSessionForgedRejected
+  DiscoveryConsistent
+  RateLimitSpoofIgnored
+end
+
+## Configuration for `audit_mcp_endpoint` adversarial MCP/Discovery/RateLimit checks.
+struct McpAuditConfig
+  mcp_path: Text
+  allowed_origin: Text
+  host_header: Text
+  check_discovery?: Bool
+  check_legacy_sessions?: Bool
+  check_oauth_probes?: Bool
+  vendor_spoof_path: Option(Text)
+  vendor_spoof_ip: Option(Text)
+  vendor_spoof_limit: Int
 end
 
 ## One failed adversarial check with expected vs actual outcome and a reproducible curl command.
@@ -91,6 +112,21 @@ fn default_config(public_routes: List((Text, Text)), inertia_version: Text) : Au
     inertia_version: inertia_version,
     host_header: "localhost:8080",
     max_queries_per_get: 10
+  )
+end
+
+## Builds a sensible default `McpAuditConfig` for public or origin-scoped MCP/Discovery endpoints.
+fn default_mcp_audit_config(allowed_origin: Text, host_header: Text) : McpAuditConfig
+  McpAuditConfig(
+    mcp_path: "/mcp",
+    allowed_origin: allowed_origin,
+    host_header: host_header,
+    check_discovery?: true,
+    check_legacy_sessions?: true,
+    check_oauth_probes?: true,
+    vendor_spoof_path: None,
+    vendor_spoof_ip: None,
+    vendor_spoof_limit: 0
   )
 end
 
@@ -771,6 +807,343 @@ fn run_app(app: ApiTest.App, authed_session: WebTest.Session, cfg: AuditConfig) 
   end
 
   AuditReport(routes_checked: ordered.size, checks_run: checks_run, findings: findings)
+end
+
+fn extract_tool_pairs(arr_opt: Option(Json)) : List((Text, Text))
+  items = case arr_opt
+    Some(Json.Array(a)): a
+    Some(_) | None: return []
+  end
+  items.filter_map(fn(item)
+    case item.text_at("name")
+      Some(n): Some((n, item.text_at("description") or ""))
+      None: None
+    end
+  end)
+end
+
+## Adversarially audits a public MCP v2 endpoint, `/llms.txt` + `/llms-full.txt` + `/.well-known/mcp.json`
+## discovery parity, OAuth no-auth probes, and optional vendor-IP spoof rate-limit resistance.
+fn audit_mcp_endpoint(app: ApiTest.App, cfg: McpAuditConfig) : AuditReport
+  guest = WebTest.with_header(WebTest.start(), "Host", cfg.host_header)
+  var findings = []
+  var checks_run = 0
+  var routes_checked = 1
+
+  ping_body = Json.Object({
+    "jsonrpc": Json.String("2.0"),
+    "id": Json.int(1),
+    "method": Json.String("ping")
+  })
+
+  # 1. Origin enforcement: foreign and "null" origins rejected with 403; configured origin allowed
+  for bad_org in ["https://evil.test", "null"]
+    checks_run += 1
+    (_s, r_bad) = WebTest.send(
+      guest,
+      app,
+      Api.post(cfg.mcp_path).with_header("Host", cfg.host_header).with_header("Origin", bad_org)
+        .with_json(ping_body)
+    )
+    if r_bad.status != 403
+      findings = findings.append(
+        make_finding(
+          McpOriginRejected,
+          "POST",
+          cfg.mcp_path,
+          "403 for Origin '#{bad_org}'",
+          "#{r_bad.status}",
+          "-H 'Origin: #{bad_org}'"
+        )
+      )
+    end
+  end
+
+  checks_run += 1
+  (_sok, r_good_org) = WebTest.send(
+    guest,
+    app,
+    Api.post(cfg.mcp_path)
+      .with_header("Host", cfg.host_header)
+      .with_header("Origin", cfg.allowed_origin)
+      .with_header("MCP-Protocol-Version", "2026-07-28")
+      .with_json(ping_body)
+  )
+  if r_good_org.status != 200
+    findings = findings.append(
+      make_finding(
+        McpOriginRejected,
+        "POST",
+        cfg.mcp_path,
+        "200 for allowed Origin '#{cfg.allowed_origin}'",
+        "#{r_good_org.status}",
+        "-H 'Origin: #{cfg.allowed_origin}'"
+      )
+    )
+  end
+
+  # 2. Multi-version protocol negotiation across all 4 MCP revisions + invalid header/JSON error codes
+  for pver in ["2026-07-28", "2025-11-25", "2025-06-18", "2025-03-26"]
+    checks_run += 1
+    init_body = Json.Object({
+      "jsonrpc": Json.String("2.0"),
+      "id": Json.int(2),
+      "method": Json.String("initialize"),
+      "params": Json.Object({
+        "protocolVersion": Json.String(pver),
+        "capabilities": Json.Object({}),
+        "clientInfo": Json.Object({"name": Json.String("security-matrix"), "version": Json.String("1.0")})
+      })
+    })
+    (_si, r_init) = WebTest.send(
+      guest,
+      app,
+      Api.post(cfg.mcp_path).with_header("Host", cfg.host_header).with_json(init_body)
+    )
+    got_ver = case Json.parse(r_init.text)
+      Ok(doc): doc.text_at("result.protocolVersion")
+      Error(_): None
+    end
+    if r_init.status != 200 or got_ver != Some(pver)
+      findings = findings.append(
+        make_finding(
+          McpProtocolNegotiated,
+          "POST",
+          cfg.mcp_path,
+          "200 with protocolVersion '#{pver}'",
+          "status #{r_init.status}, got #{got_ver}",
+          ""
+        )
+      )
+    end
+  end
+
+  checks_run += 1
+  (_sbh, r_bad_hdr) = WebTest.send(
+    guest,
+    app,
+    Api.post(cfg.mcp_path)
+      .with_header("Host", cfg.host_header)
+      .with_header("MCP-Protocol-Version", "1999-01-01")
+      .with_json(ping_body)
+  )
+  if r_bad_hdr.status != 400
+    findings = findings.append(
+      make_finding(
+        McpProtocolNegotiated,
+        "POST",
+        cfg.mcp_path,
+        "400 for unsupported MCP-Protocol-Version",
+        "#{r_bad_hdr.status}",
+        "-H 'MCP-Protocol-Version: 1999-01-01'"
+      )
+    )
+  end
+
+  checks_run += 1
+  (_sbj, r_bad_json) = WebTest.send(
+    guest,
+    app,
+    Api.post(cfg.mcp_path)
+      .with_header("Host", cfg.host_header)
+      .with_bytes("{not-valid-json".bytes, "application/json")
+  )
+  if r_bad_json.status != 400 or not r_bad_json.text.contains?("-32700")
+    findings = findings.append(
+      make_finding(
+        McpProtocolNegotiated,
+        "POST",
+        cfg.mcp_path,
+        "400 JSON-RPC -32700 on malformed JSON",
+        "status #{r_bad_json.status}",
+        ""
+      )
+    )
+  end
+
+  # 3. Forged/unsigned legacy session id rejection (404 JSON-RPC -32001)
+  if cfg.check_legacy_sessions?
+    checks_run += 1
+    list_body = Json.Object({
+      "jsonrpc": Json.String("2.0"),
+      "id": Json.int(3),
+      "method": Json.String("tools/list")
+    })
+    (_sf, r_forged) = WebTest.send(
+      guest,
+      app,
+      Api.post(cfg.mcp_path)
+        .with_header("Host", cfg.host_header)
+        .with_header("MCP-Protocol-Version", "2025-06-18")
+        .with_header("Mcp-Session-Id", "unsigned-forged.1700000000.deadbeef")
+        .with_json(list_body)
+    )
+    if r_forged.status != 404 or not r_forged.text.contains?("-32001")
+      findings = findings.append(
+        make_finding(
+          McpSessionForgedRejected,
+          "POST",
+          cfg.mcp_path,
+          "404 JSON-RPC -32001 on forged Mcp-Session-Id",
+          "status #{r_forged.status}: #{r_forged.text}",
+          "-H 'Mcp-Session-Id: unsigned-forged.1700000000.deadbeef'"
+        )
+      )
+    end
+  end
+
+  # 4. Discovery consistency (/llms.txt, /llms-full.txt, /.well-known/mcp.json vs live tools/list)
+  if cfg.check_discovery?
+    routes_checked += 3
+    checks_run += 3
+    (_sl1, r_llms) = WebTest.send(
+      guest,
+      app,
+      Api.get("/llms.txt").with_header("Host", cfg.host_header)
+    )
+    if r_llms.status != 200 or
+      not r_llms.text.contains?("/llms-full.txt") or
+      not r_llms.text.contains?("/.well-known/mcp.json")
+      findings = findings.append(
+        make_finding(
+          DiscoveryConsistent,
+          "GET",
+          "/llms.txt",
+          "200 linking /llms-full.txt and /.well-known/mcp.json",
+          "status #{r_llms.status}",
+          ""
+        )
+      )
+    end
+
+    (_sl2, r_full) = WebTest.send(
+      guest,
+      app,
+      Api.get("/llms-full.txt").with_header("Host", cfg.host_header)
+    )
+    if r_full.status != 200 or r_full.text.trim.empty?
+      findings = findings.append(
+        make_finding(
+          DiscoveryConsistent,
+          "GET",
+          "/llms-full.txt",
+          "200 non-empty Markdown docs",
+          "status #{r_full.status}",
+          ""
+        )
+      )
+    end
+
+    (_sc, r_card) = WebTest.send(
+      guest,
+      app,
+      Api.get("/.well-known/mcp.json").with_header("Host", cfg.host_header)
+    )
+    (_stl, r_live) = WebTest.send(
+      guest,
+      app,
+      Api.post(cfg.mcp_path)
+        .with_header("Host", cfg.host_header)
+        .with_header("MCP-Protocol-Version", "2026-07-28")
+        .with_json(
+          Json.Object({
+            "jsonrpc": Json.String("2.0"),
+            "id": Json.int(4),
+            "method": Json.String("tools/list")
+          })
+        )
+    )
+    card_tools = case Json.parse(r_card.text)
+      Ok(cd): extract_tool_pairs(cd.path("tools"))
+      Error(_): []
+    end
+    live_tools = case Json.parse(r_live.text)
+      Ok(ld): extract_tool_pairs(ld.path("result.tools"))
+      Error(_): []
+    end
+    if r_card.status != 200 or r_live.status != 200 or card_tools.empty? or card_tools != live_tools
+      findings = findings.append(
+        make_finding(
+          DiscoveryConsistent,
+          "GET",
+          "/.well-known/mcp.json",
+          "200 matching live tools/list (#{live_tools.size} tools)",
+          "card_status=#{r_card.status}, live_status=#{r_live.status}, card=#{card_tools.size}, live=#{live_tools.size}",
+          ""
+        )
+      )
+    end
+  end
+
+  # 5. Public no-auth OAuth probe responses
+  if cfg.check_oauth_probes?
+    routes_checked += 3
+    for oap in [
+      "/.well-known/oauth-protected-resource",
+      "/.well-known/oauth-protected-resource/mcp",
+      "/.well-known/oauth-authorization-server"
+    ]
+      checks_run += 1
+      (_so, r_oa) = WebTest.send(guest, app, Api.get(oap).with_header("Host", cfg.host_header))
+      err_code = case Json.parse(r_oa.text)
+        Ok(d): d.text_at("error")
+        Error(_): None
+      end
+      if r_oa.status != 404 or err_code != Some("no_authorization_required")
+        findings = findings.append(
+          make_finding(
+            DiscoveryConsistent,
+            "GET",
+            oap,
+            "404 JSON error=no_authorization_required",
+            "status #{r_oa.status}, error=#{err_code}",
+            ""
+          )
+        )
+      end
+    end
+  end
+
+  # 6. Rate-limit spoof immunity check: untrusted peer claiming vendor headers stays bound to peer IP bucket
+  if cfg.vendor_spoof_path is Some(vpath) and
+    cfg.vendor_spoof_ip is Some(vip) and
+    cfg.vendor_spoof_limit > 0
+    routes_checked += 1
+    checks_run += 1
+    direct_peer = "203.0.113.201"
+    var idx = 0
+    while idx < cfg.vendor_spoof_limit
+      (_sr, _rr) = WebTest.send(
+        guest,
+        app,
+        Api.get(vpath).with_header("Host", cfg.host_header).with_header("X-Mo-Peer-Ip", direct_peer)
+      )
+      idx += 1
+    end
+    (_ss, r_spoof) = WebTest.send(
+      guest,
+      app,
+      Api.get(vpath)
+        .with_header("Host", cfg.host_header)
+        .with_header("X-Mo-Peer-Ip", direct_peer)
+        .with_header("CF-Connecting-IP", vip)
+        .with_header("X-Forwarded-For", vip)
+    )
+    if r_spoof.status != 429
+      findings = findings.append(
+        make_finding(
+          RateLimitSpoofIgnored,
+          "GET",
+          vpath,
+          "429 when untrusted peer spoofs vendor IP #{vip}",
+          "#{r_spoof.status}",
+          "-H 'X-Mo-Peer-Ip: #{direct_peer}' -H 'CF-Connecting-IP: #{vip}'"
+        )
+      )
+    end
+  end
+
+  AuditReport(routes_checked: routes_checked, checks_run: checks_run, findings: findings)
 end
 
 test "SecurityMatrixCore validates OpenAPI synthesis, header checks, and predicates"

@@ -3,17 +3,20 @@
 ## directly from `app.routes()` and `app.openapi_json()`.
 module Arvo.Testing.SecurityMatrix
 expose AuditConfig(..),
+McpAuditConfig(..),
 AuditCheckKind(..),
 AuditFinding(..),
 AuditReport(..),
 default_config,
+default_mcp_audit_config,
 substitute_params,
 synthesize_schema_sample,
 passed?,
 format_report,
 assert_clean,
 run,
-run_full
+run_full,
+audit_mcp_endpoint
 use Api
 use Arvo.Fixtures.SecurityApp
 use Arvo.SecurityMatrixCore
@@ -47,6 +50,24 @@ enum AuditCheckKind
   ForeignKeysEnabled
   MigrationIdempotent
   QueryBudgetRespected
+  McpOriginRejected
+  McpProtocolNegotiated
+  McpSessionForgedRejected
+  DiscoveryConsistent
+  RateLimitSpoofIgnored
+end
+
+## Configuration for `audit_mcp_endpoint` adversarial MCP/Discovery/RateLimit checks.
+struct McpAuditConfig
+  mcp_path: Text
+  allowed_origin: Text
+  host_header: Text
+  check_discovery?: Bool
+  check_legacy_sessions?: Bool
+  check_oauth_probes?: Bool
+  vendor_spoof_path: Option(Text)
+  vendor_spoof_ip: Option(Text)
+  vendor_spoof_limit: Int
 end
 
 ## One failed adversarial check with expected vs actual outcome and a reproducible curl command.
@@ -76,6 +97,22 @@ fn default_config(public_routes: List((Text, Text)), inertia_version: Text) : Au
     inertia_version: c.inertia_version,
     host_header: c.host_header,
     max_queries_per_get: c.max_queries_per_get
+  )
+end
+
+## Builds a sensible default `McpAuditConfig` for public or origin-scoped MCP/Discovery endpoints.
+fn default_mcp_audit_config(allowed_origin: Text, host_header: Text) : McpAuditConfig
+  c = SecurityMatrixCore.default_mcp_audit_config(allowed_origin, host_header)
+  McpAuditConfig(
+    mcp_path: c.mcp_path,
+    allowed_origin: c.allowed_origin,
+    host_header: c.host_header,
+    check_discovery?: c.check_discovery?,
+    check_legacy_sessions?: c.check_legacy_sessions?,
+    check_oauth_probes?: c.check_oauth_probes?,
+    vendor_spoof_path: c.vendor_spoof_path,
+    vendor_spoof_ip: c.vendor_spoof_ip,
+    vendor_spoof_limit: c.vendor_spoof_limit
   )
 end
 
@@ -161,6 +198,11 @@ fn map_check_kind(k: SecurityMatrixCore.AuditCheckKind) : AuditCheckKind
     SecurityMatrixCore.MigrationIdempotent: MigrationIdempotent
     SecurityMatrixCore.QueryBudgetRespected | SecurityMatrixCore.StorageIntegrityValid | SecurityMatrixCore
       .SecurityHeadersPresent: QueryBudgetRespected
+    SecurityMatrixCore.McpOriginRejected: McpOriginRejected
+    SecurityMatrixCore.McpProtocolNegotiated: McpProtocolNegotiated
+    SecurityMatrixCore.McpSessionForgedRejected: McpSessionForgedRejected
+    SecurityMatrixCore.DiscoveryConsistent: DiscoveryConsistent
+    SecurityMatrixCore.RateLimitSpoofIgnored: RateLimitSpoofIgnored
   end
 end
 
@@ -340,6 +382,27 @@ fn run_full(
     )
   end
   AuditReport(routes_checked: base.routes_checked, checks_run: checks, findings: findings)
+end
+
+## Adversarially audits an MCP v2 + Discovery + vendor-safe RateLimit endpoint.
+fn audit_mcp_endpoint(app: ApiTest.App, cfg: McpAuditConfig) : AuditReport
+  core_cfg = SecurityMatrixCore.McpAuditConfig(
+    mcp_path: cfg.mcp_path,
+    allowed_origin: cfg.allowed_origin,
+    host_header: cfg.host_header,
+    check_discovery?: cfg.check_discovery?,
+    check_legacy_sessions?: cfg.check_legacy_sessions?,
+    check_oauth_probes?: cfg.check_oauth_probes?,
+    vendor_spoof_path: cfg.vendor_spoof_path,
+    vendor_spoof_ip: cfg.vendor_spoof_ip,
+    vendor_spoof_limit: cfg.vendor_spoof_limit
+  )
+  rep = SecurityMatrixCore.audit_mcp_endpoint(app, core_cfg)
+  AuditReport(
+    routes_checked: rep.routes_checked,
+    checks_run: rep.checks_run,
+    findings: rep.findings.map(from_core_finding)
+  )
 end
 
 fn login_test_session(app: ApiTest.App) : WebTest.Session

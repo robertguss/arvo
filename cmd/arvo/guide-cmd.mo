@@ -572,9 +572,9 @@ fn module_catalog_text() : Text
   """
   # Complete Arvo `v0.7.1` Module Catalog (`use ...`)
 
-  - **Core (`lib/arvo/`, 41 DB-agnostic modules):** `Arvo.Action`, `Arvo.AgentRun`, `Arvo.Ai`, `Arvo.ApiTokens`,
+  - **Core (`lib/arvo/`, 42 DB-agnostic modules):** `Arvo.Action`, `Arvo.AgentRun`, `Arvo.Ai`, `Arvo.ApiTokens`,
     `Arvo.Auth`, `Arvo.AuthKit`, `Arvo.Billing`, `Arvo.Changeset`, `Arvo.Cookie`, `Arvo.Csrf`, `Arvo.DevDashboard`,
-    `Arvo.Flash`, `Arvo.Form`, `Arvo.Health`, `Arvo.Id`, `Arvo.Inertia`, `Arvo.Keyring`, `Arvo.Live`, `Arvo.Mail`,
+    `Arvo.Discovery`, `Arvo.Flash`, `Arvo.Form`, `Arvo.Health`, `Arvo.Id`, `Arvo.Inertia`, `Arvo.Keyring`, `Arvo.Live`, `Arvo.Mail`,
     `Arvo.Mcp`, `Arvo.Metrics`, `Arvo.Oidc`, `Arvo.Orgs`, `Arvo.Pagination`, `Arvo.Policy`, `Arvo.Props`,
     `Arvo.RateLimit`, `Arvo.S3`, `Arvo.Security`, `Arvo.SecurityMatrixCore`, `Arvo.Seo`, `Arvo.Session`,
     `Arvo.Snapshot`, `Arvo.Sse`, `Arvo.Threads`, `Arvo.Totp`, `Arvo.Uploads`, `Arvo.Web`, `Arvo.WebTest`,

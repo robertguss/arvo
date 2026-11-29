@@ -914,10 +914,10 @@ def call_llm(
 
 def prepare_stage(arvo_root: pathlib.Path, modb_root: pathlib.Path | None) -> pathlib.Path:
     stage = pathlib.Path(tempfile.mkdtemp(prefix="arvo-llm-bench-"))
-    ignore = shutil.ignore_patterns(".git", "node_modules", ".vite", ".arvo", "dist", "dist-ssr", "target", "results")
-    shutil.copytree(arvo_root, stage / "arvo", ignore=ignore, symlinks=False)
+    ignore = shutil.ignore_patterns(".git", "node_modules", ".vite", ".arvo", "dist", "dist-ssr", "target", "results", "build")
+    shutil.copytree(arvo_root, stage / "arvo", ignore=ignore, symlinks=False, ignore_dangling_symlinks=True)
     if modb_root is not None:
-        shutil.copytree(modb_root, stage / "modb", ignore=ignore, symlinks=False)
+        shutil.copytree(modb_root, stage / "modb", ignore=ignore, symlinks=False, ignore_dangling_symlinks=True)
     return stage
 
 

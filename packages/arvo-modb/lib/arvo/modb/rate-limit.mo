@@ -1,7 +1,16 @@
 ## Durable MoDB-backed rate-limiter store (`_arvo_rate_limits`) using `Modb.Table`
 ## with an atomic transaction evaluator and O(expired) indexed expiry pruning.
 module Arvo.Modb.RateLimit
-expose rate_limits_table, check_in_store, check, reset, prune_expired_in_store, prune_expired
+expose rate_limits_table,
+check_in_store,
+check,
+check_many_in_store,
+check_many,
+check_specs,
+reset,
+prune_expired_in_store,
+prune_expired
+use Api
 use Arvo.RateLimit
 use Modb
 use Modb.Errors
@@ -62,6 +71,83 @@ fn check(files: Files, db_path: Text, clock: Clock, rule: RateLimit.LimitRule, s
       Ok(outcome)
     end
   )
+end
+
+## Evaluates multiple `RateLimit.LimitCheck`s atomically inside a single `Table.transact`.
+## If any check returns `Limited`, returns `Ok((store, limited))` with zero committed writes.
+fn check_many_in_store(
+  store: Modb.Store,
+  now: Time,
+  checks: List(RateLimit.LimitCheck)
+) : Result((Modb.Store, RateLimit.LimitOutcome), Table.TableError)
+  return Ok((store, RateLimit.Allowed(remaining: 0, reset_at: now, limit: 1))) if checks.empty?
+  tbl = rate_limits_table()
+  Table.transact(
+    store,
+    fn(e) e end,
+    fn(tx)
+      var loaded = {}
+      for chk in checks
+        bkey = RateLimit.bucket_key(chk.rule.namespace, chk.subject)
+        if loaded.get(bkey) == None
+          if try Table.tx_get(tx, tbl, bkey) is Some(st)
+            loaded = loaded.set(bkey, st)
+          end
+        end
+      end
+      (next_map, outcome) = RateLimit.evaluate_many(loaded, checks, now)
+      if outcome is RateLimit.Limited(retry_after_seconds: _, reset_at: _, limit: _)
+        return Ok((tx, outcome))
+      end
+      var cur = tx
+      for (bkey, next_st) in next_map.entries
+        cur = try Table.put(cur, tbl, bkey, next_st)
+      end
+      Ok((cur, outcome))
+    end
+  )
+end
+
+## Atomically checks and increments multiple `RateLimit.LimitCheck`s under an exclusive lock on `db_path`.
+fn check_many(
+  files: Files,
+  db_path: Text,
+  clock: Clock,
+  checks: List(RateLimit.LimitCheck)
+) : Result(RateLimit.LimitOutcome, Table.TableError)
+  now = clock.now
+  Modb.with_exclusive_lock(
+    files,
+    db_path,
+    fn(me) Table.Storage(me) end,
+    fn(s)
+      (_next, outcome) = try check_many_in_store(s, now, checks)
+      Ok(outcome)
+    end
+  )
+end
+
+## Tuple-based atomic multi-bucket check for callers separated from `use Arvo.RateLimit`.
+## Takes `(namespace, max_requests, window_seconds, subject)` specs and returns
+## `(allowed?, retry_after_seconds, headers)`.
+fn check_specs(
+  files: Files,
+  db_path: Text,
+  clock: Clock,
+  specs: List((Text, Int, Int, Text))
+) : Result((Bool, Int, List((Text, Text))), Table.TableError)
+  checks = specs.map(fn(s)
+    RateLimit.LimitCheck(
+      rule: RateLimit.LimitRule(namespace: s.0, max_requests: s.1, window_seconds: s.2),
+      subject: s.3
+    )
+  end)
+  outcome = try check_many(files, db_path, clock, checks)
+  hdrs = RateLimit.attach_headers(Api.no_content(), outcome).headers
+  case outcome
+    RateLimit.Allowed(remaining: _, reset_at: _, limit: _): Ok((true, 0, hdrs))
+    RateLimit.Limited(retry_after_seconds: r, reset_at: _, limit: _): Ok((false, r, hdrs))
+  end
 end
 
 ## Deletes the bucket for `(namespace, subject)` under an exclusive lock.
@@ -158,4 +244,54 @@ test "Modb.RateLimit allows, exhausts, resets on expiry, prunes with O(expired) 
   assert reset(files, path, "login", "203.0.113.2") == Ok(Unit)
   assert check(files, path, Clock.fixed(t0 + 79.seconds), rule, "203.0.113.2") ==
     Ok(RateLimit.Allowed(remaining: 1, reset_at: t0 + 139.seconds, limit: 2))
+
+  # Multi-bucket atomic check_many: vendor ceiling rejection leaves per-session bucket untouched
+  s_rule = RateLimit.LimitRule(namespace: "mcp", max_requests: 2, window_seconds: 60)
+  v_rule = RateLimit.LimitRule(namespace: "vendor", max_requests: 2, window_seconds: 60)
+  assert check_many(
+    files,
+    path,
+    Clock.fixed(t0),
+    [
+      RateLimit.LimitCheck(rule: s_rule, subject: "openai:s1"),
+      RateLimit.LimitCheck(rule: v_rule, subject: "mcp:openai")
+    ]
+  ) is Ok(RateLimit.Allowed(remaining: _, reset_at: _, limit: _))
+  assert check_many(
+    files,
+    path,
+    Clock.fixed(t0 + 1.seconds),
+    [
+      RateLimit.LimitCheck(rule: s_rule, subject: "openai:s2"),
+      RateLimit.LimitCheck(rule: v_rule, subject: "mcp:openai")
+    ]
+  ) is Ok(RateLimit.Allowed(remaining: _, reset_at: _, limit: _))
+  assert check_many(
+    files,
+    path,
+    Clock.fixed(t0 + 2.seconds),
+    [
+      RateLimit.LimitCheck(rule: s_rule, subject: "openai:s3"),
+      RateLimit.LimitCheck(rule: v_rule, subject: "mcp:openai")
+    ]
+  ) ==
+    Ok(RateLimit.Limited(retry_after_seconds: 58, reset_at: t0 + 60.seconds, limit: 2))
+  assert Modb.with_shared_lock(
+    files.read_only,
+    path,
+    fn(me) Table.Storage(me) end,
+    fn(s) Table.get(s, rate_limits_table(), RateLimit.bucket_key("mcp", "openai:s3")) end
+  ) ==
+    Ok(None)
+
+  # Tuple check_specs wrapper
+  assert check_specs(
+    files,
+    path,
+    Clock.fixed(t0 + 2.seconds),
+    [("mcp", 2, 60, "openai:s3"), ("vendor", 2, 60, "mcp:openai")]
+  ) is
+    Ok((false, 58, _))
+  assert check_specs(files, path, Clock.fixed(t0 + 2.seconds), [("api", 2, 60, "203.0.113.99")]) is
+    Ok((true, 0, _))
 end

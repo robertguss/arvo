@@ -9,7 +9,13 @@ strict_csp,
 apply_headers,
 default_proxy_config,
 valid_ip?,
+valid_cidr?,
+ip_matches_cidr?,
+ipv6_slash64,
+parse_ipv4_u32,
+parse_ipv6_hextets,
 client_ip,
+client_ip_with_header,
 is_https?,
 ip_prefix
 use Api
@@ -330,6 +336,40 @@ fn valid_ip?(raw: Text) : Bool
   parse_ipv4_octets(s) is Some(_) or parse_ipv6_groups(s) is Some(_)
 end
 
+## Parses a literal IPv4 address into a non-negative 32-bit integer (`0..4294967295`).
+fn parse_ipv4_u32(raw: Text) : Option(Int)
+  o = try parse_ipv4_octets(raw)
+  Some(ipv4_to_int(o))
+end
+
+## Parses a literal IPv6 address into 8 normalized 16-bit hextet integers (`0..65535`).
+fn parse_ipv6_hextets(raw: Text) : Option(List(Int))
+  parse_ipv6_groups(raw)
+end
+
+## True when `cidr` is a valid `net/prefix` CIDR block (IPv4 `/0..32` or IPv6 `/0..128`).
+fn valid_cidr?(cidr: Text) : Bool
+  parts = cidr.trim.split("/")
+  return false if parts.size != 2
+  net_str = (parts.get(0) or "").trim
+  pfx_str = (parts.get(1) or "").trim
+  return false if net_str.empty? or not all_ascii_digits?(pfx_str)
+  pfx = case pfx_str.to_int
+    Some(n): n
+    None: return false
+  end
+  if net_str.contains?(":")
+    parse_ipv6_groups(net_str) is Some(_) and pfx >= 0 and pfx <= 128
+  else
+    parse_ipv4_octets(net_str) is Some(_) and pfx >= 0 and pfx <= 32
+  end
+end
+
+## True when `ip` falls inside `cidr` (or equals a bare IP rule).
+fn ip_matches_cidr?(ip: Text, cidr: Text) : Bool
+  ip_matches_rule?(ip, cidr)
+end
+
 ## Resolves the authentic client IP address.
 ## Reads unspoofable `X-Mo-Peer-Ip` injected by `mo serve`; walks `X-Forwarded-For` from right
 ## to left ONLY when `cfg.trust_proxy?` is true AND `X-Mo-Peer-Ip` matches `cfg.trusted_proxies`.
@@ -351,6 +391,25 @@ fn client_ip(req: Api.Request, cfg: ProxyConfig) : Text
     return h if not peer_trusted?(h, cfg)
   end
   hops.first or peer_raw
+end
+
+## Resolves client IP using an edge-injected single-IP header (such as `CF-Connecting-IP`) ONLY
+## when `cfg.trust_proxy?` is true and `X-Mo-Peer-Ip` matches `cfg.trusted_proxies`; otherwise
+## fails closed to `client_ip(req, cfg)`.
+fn client_ip_with_header(req: Api.Request, cfg: ProxyConfig, trusted_header: Option(Text)) : Text
+  if trusted_header is Some(hdr_raw)
+    hdr_name = hdr_raw.trim
+    if not hdr_name.empty?
+      peer_raw = (req.header("X-Mo-Peer-Ip") or "").trim
+      if not peer_raw.empty? and peer_trusted?(peer_raw, cfg)
+        if req.header(hdr_name) is Some(hdr_ip_raw)
+          hdr_ip = hdr_ip_raw.trim
+          return hdr_ip if valid_ip?(hdr_ip)
+        end
+      end
+    end
+  end
+  client_ip(req, cfg)
 end
 
 ## True only when `cfg.trust_proxy?` trusts `X-Mo-Peer-Ip` and `X-Forwarded-Proto` indicates `https`.
@@ -378,6 +437,23 @@ fn hex16_lower(n: Int) : Text
   var trimmed = raw
   while trimmed.byte_count > 1 and trimmed.starts_with?("0")
     trimmed = trimmed.drop_prefix("0") or trimmed
+  end
+  trimmed
+end
+
+## Normalizes an IPv6 address to its `/64` prefix (`a:b:c:d::/64`) for rate-limiting, leaving IPv4 verbatim.
+fn ipv6_slash64(ip: Text) : Text
+  trimmed = ip.trim
+  return "unknown" if trimmed.empty?
+  if parse_ipv4_octets(trimmed) is Some(_)
+    return trimmed
+  end
+  if parse_ipv6_groups(trimmed) is Some(groups)
+    g0 = hex16_lower(groups.get(0) or 0)
+    g1 = hex16_lower(groups.get(1) or 0)
+    g2 = hex16_lower(groups.get(2) or 0)
+    g3 = hex16_lower(groups.get(3) or 0)
+    return "#{g0}:#{g1}:#{g2}:#{g3}::/64"
   end
   trimmed
 end
@@ -460,9 +536,47 @@ test "security headers, strict CSP nonces, trusted proxy XFF resolution, and IP 
   )
   assert client_ip(bad_xff, proxy_cfg) == "10.0.0.1"
 
-  # IP prefix truncation for session metadata
+  # IP prefix truncation for session metadata and IPv6 /64 rate-limit grouping
   assert ip_prefix("203.0.113.77") == "203.0.113.0/24"
   assert ip_prefix("2001:0db8:85a3:0000:0000:8a2e:0370:7334") == "2001:db8:85a3::/48"
   assert ip_prefix("::1") == "0:0:0::/48"
   assert ip_prefix("unknown") == "unknown"
+
+  assert ipv6_slash64("2001:db8:1:2:aaaa::1") == "2001:db8:1:2::/64"
+  assert ipv6_slash64("2001:db8:1:2:bbbb::9") == "2001:db8:1:2::/64"
+  assert ipv6_slash64("2001:db8:1:3::1") == "2001:db8:1:3::/64"
+  assert ipv6_slash64("198.51.100.20") == "198.51.100.20"
+  assert ipv6_slash64("") == "unknown"
+
+  # CIDR validation and matching
+  assert valid_cidr?("198.51.100.0/24")
+  assert valid_cidr?("100.31.168.162/32")
+  assert valid_cidr?("2001:db8:aa::/48")
+  assert not valid_cidr?("198.51.100.0/33")
+  assert not valid_cidr?("198.51.100.0")
+  assert not valid_cidr?("2001:db8::/129")
+  assert ip_matches_cidr?("160.79.104.10", "160.79.104.0/21")
+  assert not ip_matches_cidr?("160.79.112.0", "160.79.104.0/21")
+  assert ip_matches_cidr?("2001:db8:aa:ffff::1", "2001:db8:aa::/48")
+  assert parse_ipv4_u32("192.0.2.1") == Some(3221225985)
+  assert parse_ipv6_hextets("2001:db8::1") == Some([8193, 3512, 0, 0, 0, 0, 0, 1])
+
+  # Trusted single-IP header (e.g. CF-Connecting-IP) fails closed when peer is untrusted or malformed
+  cf_req = Api.get("/").with_header("X-Mo-Peer-Ip", "10.1.2.3").with_header(
+    "CF-Connecting-IP",
+    "198.51.100.20"
+  )
+  assert client_ip_with_header(cf_req, proxy_cfg, Some("CF-Connecting-IP")) == "198.51.100.20"
+  assert client_ip_with_header(cf_req, default_proxy_config(), Some("CF-Connecting-IP")) ==
+    "10.1.2.3"
+  spoof_cf = Api.get("/").with_header("X-Mo-Peer-Ip", "203.0.113.9").with_header(
+    "CF-Connecting-IP",
+    "160.79.104.10"
+  )
+  assert client_ip_with_header(spoof_cf, proxy_cfg, Some("CF-Connecting-IP")) == "203.0.113.9"
+  bad_cf = Api.get("/").with_header("X-Mo-Peer-Ip", "10.1.2.3").with_header(
+    "CF-Connecting-IP",
+    "not-an-ip"
+  )
+  assert client_ip_with_header(bad_cf, proxy_cfg, Some("CF-Connecting-IP")) == "10.1.2.3"
 end

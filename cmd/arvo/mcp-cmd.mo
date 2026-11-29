@@ -91,34 +91,31 @@ end
 ## MCP tool catalog exposed by `arvo mcp`.
 fn tool_defs() : List(Mcp.ToolDef)
   [
-    Mcp.ToolDef(
-      name: "arvo.status",
-      description: "Inspect arvo.toml config, latest verify.jsonl summary, and eval-report.json.",
-      input_schema: obj_schema({}, []),
-      read_only?: true
-    ),
-    Mcp.ToolDef(
-      name: "arvo.contracts",
-      description: "Extract typed PageContracts from the app entry and regenerate or check arvo.gen.ts.",
-      input_schema: obj_schema(
+    Mcp.tool(
+      "arvo.status",
+      "Inspect arvo.toml config, latest verify.jsonl summary, and eval-report.json.",
+      obj_schema({}, [])
+    ).with_read_only(true).with_destructive(false).with_idempotent(true).with_open_world(false),
+    Mcp.tool(
+      "arvo.contracts",
+      "Extract typed PageContracts from the app entry and regenerate or check arvo.gen.ts.",
+      obj_schema(
         {"check": Json.Object({"type": Json.String("boolean"), "description": Json.String("Only check for drift without overwriting")})},
         []
-      ),
-      read_only?: false
-    ),
-    Mcp.ToolDef(
-      name: "arvo.verify",
-      description: "Run `arvo verify --tier <fast|feature|full> --json` for this app.",
-      input_schema: obj_schema(
+      )
+    ).with_read_only(false).with_destructive(false).with_idempotent(true).with_open_world(false),
+    Mcp.tool(
+      "arvo.verify",
+      "Run `arvo verify --tier <fast|feature|full> --json` for this app.",
+      obj_schema(
         {"tier": Json.Object({"type": Json.String("string"), "enum": Json.Array([Json.String("fast"), Json.String("feature"), Json.String("full")])})},
         []
-      ),
-      read_only?: true
-    ),
-    Mcp.ToolDef(
-      name: "arvo.gen",
-      description: "Scaffold an Arvo resource, page, job, auth preset, mcp-tool, ai-agent, or approval-action.",
-      input_schema: obj_schema(
+      )
+    ).with_read_only(true).with_destructive(false).with_idempotent(true).with_open_world(false),
+    Mcp.tool(
+      "arvo.gen",
+      "Scaffold an Arvo resource, page, job, auth preset, mcp-tool, ai-agent, or approval-action.",
+      obj_schema(
         {
           "kind": Json.Object({"type": Json.String("string")}),
           "name": Json.Object({"type": Json.String("string")}),
@@ -128,52 +125,47 @@ fn tool_defs() : List(Mcp.ToolDef)
           "force": Json.Object({"type": Json.String("boolean")})
         },
         ["kind", "name"]
-      ),
-      read_only?: false
-    ),
-    Mcp.ToolDef(
-      name: "arvo.doctor",
-      description: "Run `arvo doctor --json` readiness, secret hygiene, and `mo check` diagnostics.",
-      input_schema: obj_schema(
+      )
+    ).with_read_only(false).with_destructive(false).with_idempotent(false).with_open_world(false),
+    Mcp.tool(
+      "arvo.doctor",
+      "Run `arvo doctor --json` readiness, secret hygiene, and `mo check` diagnostics.",
+      obj_schema(
         {
           "prod": Json.Object({"type": Json.String("boolean")}),
           "no_mo_check": Json.Object({"type": Json.String("boolean")})
         },
         []
-      ),
-      read_only?: true
-    ),
-    Mcp.ToolDef(
-      name: "arvo.eval",
-      description: "Run `arvo eval --json` on deterministic AI eval suites.",
-      input_schema: obj_schema(
+      )
+    ).with_read_only(true).with_destructive(false).with_idempotent(true).with_open_world(false),
+    Mcp.tool(
+      "arvo.eval",
+      "Run `arvo eval --json` on deterministic AI eval suites.",
+      obj_schema(
         {"suite": Json.Object({"type": Json.String("string")})},
         []
-      ),
-      read_only?: true
-    ),
-    Mcp.ToolDef(
-      name: "arvo.guide",
-      description: "Read the embedded Arvo agent guide, focused topic section (`web|auth|data|ai|billing|testing|errors`), section list, or full reference.",
-      input_schema: obj_schema(
+      )
+    ).with_read_only(true).with_destructive(false).with_idempotent(true).with_open_world(false),
+    Mcp.tool(
+      "arvo.guide",
+      "Read the embedded Arvo agent guide, focused topic section (`web|auth|data|ai|billing|testing|errors`), section list, or full reference.",
+      obj_schema(
         {
           "section": Json.Object({"type": Json.String("string")}),
           "reference": Json.Object({"type": Json.String("boolean")}),
           "list": Json.Object({"type": Json.String("boolean")})
         },
         []
-      ),
-      read_only?: true
-    ),
-    Mcp.ToolDef(
-      name: "arvo.explain_error",
-      description: "Explain a Mo or Arvo compiler/CLI/contract error code or pasted diagnostic with exact fixes.",
-      input_schema: obj_schema(
+      )
+    ).with_read_only(true).with_destructive(false).with_idempotent(true).with_open_world(false),
+    Mcp.tool(
+      "arvo.explain_error",
+      "Explain a Mo or Arvo compiler/CLI/contract error code or pasted diagnostic with exact fixes.",
+      obj_schema(
         {"error": Json.Object({"type": Json.String("string")})},
         ["error"]
-      ),
-      read_only?: true
-    )
+      )
+    ).with_read_only(true).with_destructive(false).with_idempotent(true).with_open_world(false)
   ]
 end
 
