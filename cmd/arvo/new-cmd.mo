@@ -12,6 +12,7 @@ build_contracts,
 plan_app_files,
 run_new
 use Arvo.Inertia
+use Blueprints
 use Codegen
 
 ## Parsed CLI options for `arvo new`.
@@ -23,6 +24,9 @@ struct NewArgs
   mcp?: Bool
   mobrowse?: Bool
   ai?: Bool
+  blueprint: Option(Text)
+  list_blueprints?: Bool
+  db_explicit?: Bool
   dir: Option(Text)
   arvo_path: Text
   modb_path: Text
@@ -71,12 +75,15 @@ end
 ## Usage text for `arvo new`.
 fn new_usage() : Text
   """
-    usage: arvo new <app-name> [--db modb|sqlite] [--auth full|allowlist|none] [--orgs] [--mcp] [--mobrowse] [--ai] [flags]
+    usage: arvo new <app-name> [--blueprint <id>] [--db modb|sqlite] [--auth full|allowlist|none] [--orgs] [--mcp] [--mobrowse] [--ai] [flags]
+           arvo new --list-blueprints
 
     Scaffolds a complete, test-ready full-stack Arvo + Inertia v2 + React 19 application
     with native Auth, Live SSE, Dev Dashboard (/__arvo), Feature Maps, AGENTS.md, and TypeScript contracts.
 
     Flags:
+      --blueprint ID            Verified Business-in-a-Box blueprint (ai-helpdesk, client-portal, paid-community)
+      --list-blueprints         List available verified Business-in-a-Box blueprints and exit
       --db modb|sqlite          Database backend (default: modb)
       --auth full|allowlist|none Native auth preset (default: full)
       --orgs                    Include multi-tenant workspace / organization creation
@@ -128,11 +135,14 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
   var app_name = ""
   var seen_name? = false
   var db = "modb"
+  var db_explicit? = false
   var auth = "full"
   var orgs? = false
   var mcp? = false
   var mobrowse? = false
   var ai? = false
+  var blueprint = None
+  var list_blueprints? = false
   var dir = None
   var arvo_path = "../arvo"
   var modb_path = "../modb"
@@ -155,6 +165,9 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
           mcp?: mcp?,
           mobrowse?: mobrowse?,
           ai?: ai?,
+          blueprint: blueprint,
+          list_blueprints?: list_blueprints?,
+          db_explicit?: db_explicit?,
           dir: dir,
           arvo_path: arvo_path,
           modb_path: modb_path,
@@ -166,6 +179,15 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
           help?: true
         )
       )
+    else if a == "--list-blueprints"
+      list_blueprints? = true
+    else if a == "--blueprint"
+      bp_id = (try need_val(rest, i, "--blueprint")).trim.ascii_lowercase
+      if not Blueprints.valid_blueprint?(bp_id)
+        return Error("unknown blueprint '#{bp_id}'; run `arvo new --list-blueprints`")
+      end
+      blueprint = Some(bp_id)
+      i += 1
     else if a == "--orgs"
       orgs? = true
     else if a == "--mcp"
@@ -182,6 +204,7 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
         return Error("invalid --db '#{v}'; expected 'modb' or 'sqlite'")
       end
       db = v
+      db_explicit? = true
       i += 1
     else if a == "--auth"
       v = (try need_val(rest, i, "--auth")).trim.ascii_lowercase
@@ -216,6 +239,43 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
     i += 1
   end
 
+  if list_blueprints?
+    return Ok(
+      NewArgs(
+        app_name: app_name,
+        db: db,
+        auth: auth,
+        orgs?: orgs?,
+        mcp?: mcp?,
+        mobrowse?: mobrowse?,
+        ai?: ai?,
+        blueprint: blueprint,
+        list_blueprints?: true,
+        db_explicit?: db_explicit?,
+        dir: dir,
+        arvo_path: arvo_path,
+        modb_path: modb_path,
+        mobrowse_path: mobrowse_path,
+        arvo_path_explicit?: arvo_path_explicit?,
+        modb_path_explicit?: modb_path_explicit?,
+        mobrowse_path_explicit?: mobrowse_path_explicit?,
+        force?: force?,
+        help?: false
+      )
+    )
+  end
+
+  if blueprint is Some(bp_id)
+    if Blueprints.find_blueprint(bp_id) is Some(meta)
+      if meta.requires_modb? and db_explicit? and db != "modb"
+        return Error("blueprint '#{bp_id}' requires MoDB (`--db modb`) for governed Rag/Approvals")
+      end
+      if not db_explicit?
+        db = meta.default_db
+      end
+    end
+  end
+
   if not seen_name? or not valid_app_name?(app_name)
     return Error(
       "expected a valid lowercase <app-name> (^[a-z][a-z0-9_-]*$). Run `arvo new --help`."
@@ -230,6 +290,9 @@ fn parse_new_args(rest: List(Text)) : Result(NewArgs, Text)
       mcp?: mcp?,
       mobrowse?: mobrowse?,
       ai?: ai?,
+      blueprint: blueprint,
+      list_blueprints?: false,
+      db_explicit?: db_explicit?,
       dir: dir,
       arvo_path: arvo_path,
       modb_path: modb_path,
@@ -2454,6 +2517,18 @@ end
 
 ## Returns all relative file `(path, contents)` pairs generated for `nargs`.
 fn plan_app_files(nargs: NewArgs) : List((Text, Text))
+  if nargs.blueprint is Some(bp)
+    return Blueprints.plan_blueprint_files(
+      bp,
+      nargs.app_name,
+      nargs.db,
+      nargs.auth,
+      nargs.arvo_path,
+      nargs.modb_path,
+      nargs.mobrowse_path,
+      nargs.mobrowse?
+    )
+  end
   gen_ts = Codegen.generate_ts(build_contracts(nargs), None)
   var list = [
     ("AGENTS.md", render_agents_md(nargs)),
@@ -2501,6 +2576,10 @@ end
 fn run_new(nargs: NewArgs, files: Files, console: Console) : Int
   if nargs.help?
     console.print(new_usage())
+    return 0
+  end
+  if nargs.list_blueprints?
+    console.print(Blueprints.format_blueprint_list())
     return 0
   end
 
@@ -2702,4 +2781,19 @@ test "NewCmd validates app names, scaffolds MoDB/SQLite presets with exact arvo.
     Env.of({"ARVO_ROOT": "/ignored", "MODB_PATH": "/ignored", "MOBROWSE_PATH": "/ignored"})
   )
   assert n_keep.arvo_path == "../../arvo" and n_keep.mobrowse_path == "../../mobrowse"
+
+  # Verified blueprint CLI parsing & scaffolding
+  assert parse_new_args(["--list-blueprints"]) is Ok(lb) and lb.list_blueprints?
+  c_lb = Console.fake()
+  assert run_new(lb, files, c_lb) == 0 and (c_lb.printed.first or "").contains?("paid-community")
+  assert parse_new_args(["bp-bad", "--blueprint", "bogus"]) is Error(_)
+  assert parse_new_args(["helpdesk", "--blueprint", "ai-helpdesk", "--db", "sqlite"]) is Error(_)
+  assert parse_new_args(["helpdesk", "--blueprint", "ai-helpdesk"]) is Ok(bp1) and bp1.db == "modb"
+  assert run_new(bp1, files, Console.fake()) == 0 and files.exists?("helpdesk/helpdesk.mo")
+  assert parse_new_args(["portal", "--blueprint", "client-portal", "--db", "sqlite"]) is Ok(bp2) and
+    bp2.db == "sqlite"
+  assert run_new(bp2, files, Console.fake()) == 0 and files.exists?("portal/portal.mo")
+  assert parse_new_args(["club", "--blueprint", "paid-community", "--db", "sqlite"]) is Ok(bp3) and
+    bp3.db == "sqlite"
+  assert run_new(bp3, files, Console.fake()) == 0 and files.exists?("club/community.mo")
 end

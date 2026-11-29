@@ -145,6 +145,24 @@ python3 -m py_compile "$ROOT/packages/arvo-studio/studio_runner.py"
   "$MO" run "$ROOT/cmd/arvo/main.mo" studio --app examples/arvo-starter --dry-run >/dev/null
 )
 
+echo "==> Checking verified SQLite blueprints (\`client-portal\`, \`paid-community\`)"
+BP_REL="$(cd "$ROOT" && mktemp -d ".arvo/tmp/arvo-blueprints.XXXXXX")"
+BP_TMP="$ROOT/$BP_REL"
+CLEANUP_DIRS+=("$BP_TMP")
+(
+  cd "$ROOT"
+  "$MO" run "$ROOT/cmd/arvo/main.mo" new --list-blueprints | grep -q "ai-helpdesk"
+  for spec in "portal-sql:client-portal" "club-sql:paid-community"; do
+    bname="${spec%%:*}"
+    bkind="${spec#*:}"
+    "$MO" run "$ROOT/cmd/arvo/main.mo" new "$bname" --blueprint "$bkind" --db sqlite --dir "$BP_REL/$bname" --arvo-path "../../../.."
+    "$MO" check "$ROOT/$BP_REL/$bname/main.mo"
+    "$MO" test "$ROOT/$BP_REL/$bname/main.mo"
+    "$MO" run "$ROOT/cmd/arvo/main.mo" feature --app "$BP_REL/$bname" --validate
+    "$MO" run "$ROOT/cmd/arvo/main.mo" contracts --app "$BP_REL/$bname" --check
+  done
+)
+
 echo "==> Running all 18 --strength intent suites (must score 1.0 with 0 survived)"
 check_strength_suite() {
   local sdir="$1"
@@ -210,6 +228,22 @@ run_modb_suite() {
   echo "==> Checking and testing examples/arvo-docs via mo.toml path dependencies"
   "$MO" check "$arvo_root/examples/arvo-docs/main.mo"
   "$MO" test "$arvo_root/examples/arvo-docs/main.mo"
+
+  echo "==> Checking and testing verified \`ai-helpdesk\` blueprint (MoDB Rag + Approvals + Eval)"
+  local bp_modb_parent bp_modb_tmp
+  bp_modb_parent="$(cd "$arvo_root/.." && pwd)"
+  bp_modb_tmp="$(mktemp -d "$bp_modb_parent/bp-modb.XXXXXX")"
+  CLEANUP_DIRS+=("$bp_modb_tmp")
+  (
+    cd "$bp_modb_tmp"
+    "$MO" run "$arvo_root/cmd/arvo/main.mo" new helpdesk-smoke --blueprint ai-helpdesk --db modb --dir helpdesk-smoke \
+      --arvo-path "$arvo_root" --modb-path "$arvo_root/../modb"
+    "$MO" check "$bp_modb_tmp/helpdesk-smoke/main.mo"
+    "$MO" test "$bp_modb_tmp/helpdesk-smoke/main.mo"
+    "$MO" run "$arvo_root/cmd/arvo/main.mo" feature --app helpdesk-smoke --validate
+    "$MO" run "$arvo_root/cmd/arvo/main.mo" contracts --app helpdesk-smoke --check
+    "$MO" run "$arvo_root/cmd/arvo/main.mo" eval --app helpdesk-smoke --json | grep -q '"report_present?":true'
+  )
 }
 
 run_mobrowse_suite() {
