@@ -3,7 +3,10 @@ module Routes
 expose contracts,
 home,
 healthz,
+stream_events,
 get_state,
+get_progress,
+get_inspector,
 get_file,
 save_file,
 save_config,
@@ -11,13 +14,18 @@ post_prompt,
 post_verify,
 post_preview,
 post_restore,
+post_gen,
+post_blueprint,
+post_deploy,
 get_dossier
 use Api
 use Arvo.Ai
 use Arvo.Health
 use Arvo.Inertia
 use Arvo.Seo
+use Arvo.Sse
 use Command
+use Json
 use StudioCheckpoints
 use StudioEngine
 use StudioModels
@@ -105,6 +113,46 @@ fn contracts() : Inertia.AppContractManifest
       Inertia.Of,
       Inertia.Of,
       Inertia.Of
+    ),
+    Inertia.route_contract[StudioModels.EmptyInput, StudioModels.ProgressOutput, StudioModels.StudioError](
+      "studio.progress",
+      "GET",
+      "/api/studio/progress",
+      Inertia.Of,
+      Inertia.Of,
+      Inertia.Of
+    ),
+    Inertia.route_contract[StudioModels.EmptyInput, StudioModels.InspectorSnapshot, StudioModels.StudioError](
+      "studio.inspector",
+      "GET",
+      "/api/studio/inspector",
+      Inertia.Of,
+      Inertia.Of,
+      Inertia.Of
+    ),
+    Inertia.route_contract[StudioModels.GenInput, StudioModels.GenOutput, StudioModels.StudioError](
+      "studio.gen",
+      "POST",
+      "/api/studio/gen",
+      Inertia.Of,
+      Inertia.Of,
+      Inertia.Of
+    ),
+    Inertia.route_contract[StudioModels.BlueprintScaffoldInput, StudioModels.BlueprintScaffoldOutput, StudioModels.StudioError](
+      "studio.blueprint",
+      "POST",
+      "/api/studio/blueprint",
+      Inertia.Of,
+      Inertia.Of,
+      Inertia.Of
+    ),
+    Inertia.route_contract[StudioModels.DeployActionInput, StudioModels.DeployActionOutput, StudioModels.StudioError](
+      "studio.deploy",
+      "POST",
+      "/api/studio/deploy",
+      Inertia.Of,
+      Inertia.Of,
+      Inertia.Of
     )
   ]
   Inertia.AppContractManifest(pages: pages, routes: routes)
@@ -117,6 +165,7 @@ fn build_workspace_state(rf: ReadFiles, env: Env) : StudioModels.WorkspaceState
   files = StudioVerify.list_workspace_files(rf)
   session = StudioModels.load_session(rf)
   presets = StudioModels.default_presets()
+  blueprints = StudioModels.default_blueprints()
   readiness = StudioVerify.read_readiness(rf)
   checkpoints = StudioCheckpoints.list_checkpoints(rf)
   StudioModels.WorkspaceState(
@@ -126,6 +175,7 @@ fn build_workspace_state(rf: ReadFiles, env: Env) : StudioModels.WorkspaceState
     files: files,
     session: session,
     presets: presets,
+    blueprints: blueprints,
     readiness: readiness,
     checkpoints: checkpoints
   )
@@ -303,7 +353,13 @@ fn post_prompt(
     checkpoints: StudioCheckpoints.list_checkpoints(files.read_only),
     files: StudioVerify.list_workspace_files(files.read_only)
   )
-  Ok(Api.json_response(200, out))
+  resp = Sse.publish_json(
+    Api.json_response(200, out),
+    "studio:workspace",
+    "turn.completed",
+    Json.Object({"turn_id": Json.String(res.1.id), "passed": Json.Boolean(res.1.passed?)})
+  )
+  Ok(resp)
 end
 
 ## Runs `arvo verify --tier <fast|feature|full>` + `arvo dossier` and returns updated readiness tiles.
@@ -317,7 +373,13 @@ fn post_verify(
   res = try StudioVerify.run_verify_tier(files, cmd, net, env, body.tier)
     .map_error(fn(e) StudioModels.BadRequest(reason: e) end)
   out = StudioModels.VerifyOutput(tier: body.tier.trim.ascii_lowercase, readiness: res.0, log: res.1)
-  Ok(Api.json_response(200, out))
+  resp = Sse.publish_json(
+    Api.json_response(200, out),
+    "studio:workspace",
+    "verify.completed",
+    Json.Object({"tier": Json.String(body.tier.trim.ascii_lowercase), "ready": Json.int(res.0.ready_count)})
+  )
+  Ok(resp)
 end
 
 ## Captures desktop & mobile MoBrowse screenshots of the target app route.
@@ -340,7 +402,13 @@ fn post_preview(
     last_preview: Some(pv)
   )
   _sv = StudioModels.save_session(files, next_sess)
-  Ok(Api.json_response(200, pv))
+  resp = Sse.publish_json(
+    Api.json_response(200, pv),
+    "studio:workspace",
+    "preview.completed",
+    Json.Object({"path": Json.String(pv.path), "ok": Json.Boolean(pv.ok?)})
+  )
+  Ok(resp)
 end
 
 ## Restores a saved workspace checkpoint (1-click undo) and refreshes readiness tiles.
@@ -358,7 +426,102 @@ fn post_restore(
     checkpoints: StudioCheckpoints.list_checkpoints(files.read_only),
     readiness: StudioVerify.read_readiness(files.read_only)
   )
-  Ok(Api.json_response(200, out))
+  resp = Sse.publish_json(
+    Api.json_response(200, out),
+    "studio:workspace",
+    "restore.completed",
+    Json.Object({"checkpoint_id": Json.String(restored.id)})
+  )
+  Ok(resp)
+end
+
+## Streams live Studio workspace & builder stage events over `Arvo.Sse.stream`.
+fn stream_events(req: Api.Request, rf: ReadFiles) : Result(Api.Response, StudioModels.StudioError)
+  prog = StudioEngine.read_progress(rf)
+  init_events = if prog.events.empty?
+    [
+      Sse.json_event(
+        Some("0"),
+        "studio.connected",
+        Json.Object({"status": Json.String("ready")})
+      )
+    ]
+  else
+    prog.events.map(fn(ev)
+      Sse.json_event(Some("#{ev.seq}"), "studio.progress", ev.to_json)
+    end)
+  end
+  Ok(Sse.stream(["studio:workspace"], Sse.last_event_id(req), Some(1500), init_events))
+end
+
+## Returns the active/latest builder stage progress log (`GET /api/studio/progress`).
+fn get_progress(rf: ReadFiles) : Result(Api.Response, StudioModels.StudioError)
+  Ok(Api.json_response(200, StudioEngine.read_progress(rf)))
+end
+
+## Returns `.feature.md` specs plus read-only SQLite/MoDB tables, approvals, and Git status.
+fn get_inspector(rf: ReadFiles, cmd: Command, net: Network, env: Env) : Result(Api.Response, StudioModels.StudioError)
+  Ok(Api.json_response(200, StudioVerify.inspect_workspace(rf, cmd, net, env)))
+end
+
+## Runs `arvo gen <kind> <Name> [fields...] --db <db>` with pre-edit checkpointing.
+fn post_gen(
+  body: StudioModels.GenInput,
+  files: Files,
+  cmd: Command,
+  net: Network,
+  clock: Clock,
+  env: Env
+) : Result(Api.Response, StudioModels.StudioError)
+  out = try StudioVerify.run_gen_action(files, cmd, net, clock, env, body)
+    .map_error(fn(e) StudioModels.BadRequest(reason: e) end)
+  resp = Sse.publish_json(
+    Api.json_response(200, out),
+    "studio:workspace",
+    "gen.completed",
+    Json.Object({"kind": Json.String(body.kind), "name": Json.String(body.name)})
+  )
+  Ok(resp)
+end
+
+## Scaffolds a verified Business-in-a-Box blueprint under `target_dir` (`arvo new --blueprint`).
+fn post_blueprint(
+  body: StudioModels.BlueprintScaffoldInput,
+  files: Files,
+  cmd: Command,
+  net: Network,
+  env: Env
+) : Result(Api.Response, StudioModels.StudioError)
+  out = try StudioVerify.run_blueprint_scaffold(files, cmd, net, env, body)
+    .map_error(fn(e) StudioModels.BadRequest(reason: e) end)
+  resp = Sse.publish_json(
+    Api.json_response(200, out),
+    "studio:workspace",
+    "blueprint.created",
+    Json.Object({"blueprint": Json.String(out.blueprint), "target_path": Json.String(out.target_path)})
+  )
+  Ok(resp)
+end
+
+## Runs `arvo build` / `arvo deploy` actions with readiness enforcement before shipping.
+fn post_deploy(
+  body: StudioModels.DeployActionInput,
+  files: Files,
+  cmd: Command,
+  net: Network,
+  clock: Clock,
+  env: Env
+) : Result(Api.Response, StudioModels.StudioError)
+  rd = StudioVerify.read_readiness(files.read_only)
+  out = try StudioVerify.run_deploy_action(files, cmd, net, clock, env, rd, body)
+    .map_error(fn(e) StudioModels.BadRequest(reason: e) end)
+  resp = Sse.publish_json(
+    Api.json_response(200, out),
+    "studio:workspace",
+    "deploy.completed",
+    Json.Object({"mode": Json.String(out.mode), "ok": Json.Boolean(out.ok?)})
+  )
+  Ok(resp)
 end
 
 ## Returns rendered Verification Dossier HTML or JSON status (`?format=html` serves full HTML).

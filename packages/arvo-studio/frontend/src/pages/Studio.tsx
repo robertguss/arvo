@@ -1,17 +1,26 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   Bot,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Code2,
+  Database,
   ExternalLink,
   Eye,
+  FileDiff as FileDiffIcon,
   FileText,
   FolderGit2,
+  GitBranch,
+  Layers,
   Loader2,
   Monitor,
   Play,
+  RefreshCw,
+  Rocket,
   RotateCcw,
   Save,
   ShieldCheck,
@@ -38,6 +47,9 @@ import { Textarea } from "@/components/ui/textarea";
 
 type WorkspaceState = ArvoRouteOutputs["studio.state"];
 type ReadinessTile = WorkspaceState["readiness"]["tiles"][number];
+type ProgressEventItem = ArvoRouteOutputs["studio.progress"]["events"][number];
+type InspectorData = ArvoRouteOutputs["studio.inspector"];
+type BlueprintCardItem = WorkspaceState["blueprints"][number];
 
 const STARTER_PROMPTS = [
   { label: "Health check comment", prompt: "Add a crisp header comment summarizing routes in main.mo" },
@@ -139,6 +151,202 @@ export default function Studio({ initial_state }: StudioPageProps) {
 
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [banner, setBanner] = useState<{ kind: "error" | "ok"; text: string } | null>(null);
+
+  // Studio v0.2: SSE stream, live progress stages, multi-file diffs, Inspector, Gen, Blueprints & Deploy
+  const [sseConnected, setSseConnected] = useState(false);
+  const [liveProgress, setLiveProgress] = useState<ProgressEventItem[]>([]);
+  const [openDiffTurns, setOpenDiffTurns] = useState<Record<string, boolean>>({});
+
+  const [inspector, setInspector] = useState<InspectorData | null>(null);
+  const [loadingInspector, setLoadingInspector] = useState(false);
+
+  const [genKind, setGenKind] = useState("resource");
+  const [genName, setGenName] = useState("Note");
+  const [genFields, setGenFields] = useState("title:Text,status:Text");
+  const [genDb, setGenDb] = useState("modb");
+  const [runningGen, setRunningGen] = useState(false);
+  const [genOutput, setGenOutput] = useState("");
+
+  const [selectedBp, setSelectedBp] = useState("ai-helpdesk");
+  const [bpAppName, setBpAppName] = useState("my-helpdesk");
+  const [bpTargetDir, setBpTargetDir] = useState("apps/my-helpdesk");
+  const [bpDb, setBpDb] = useState("modb");
+  const [runningBp, setRunningBp] = useState(false);
+  const [bpResult, setBpResult] = useState<ArvoRouteOutputs["studio.blueprint"] | null>(null);
+
+  const [deployHost, setDeployHost] = useState("");
+  const [deployService, setDeployService] = useState("");
+  const [runningDeploy, setRunningDeploy] = useState<string | null>(null);
+  const [deployOut, setDeployOut] = useState<ArvoRouteOutputs["studio.deploy"] | null>(null);
+
+  useEffect(() => {
+    if (typeof EventSource === "undefined") return;
+    const es = new EventSource("/api/studio/events");
+    const markOpen = () => setSseConnected(true);
+    const onProgress = (ev: MessageEvent) => {
+      setSseConnected(true);
+      try {
+        const parsed = JSON.parse(String(ev.data)) as ProgressEventItem;
+        if (parsed && parsed.run_id) {
+          setLiveProgress((prev) =>
+            prev.some((x) => x.run_id === parsed.run_id && x.seq === parsed.seq)
+              ? prev
+              : [...prev.slice(-14), parsed]
+          );
+        }
+      } catch {
+        // Ignore keepalive frames
+      }
+    };
+    const onWorkspaceEvent = () => {
+      setSseConnected(true);
+      void refreshState();
+    };
+    es.onopen = markOpen;
+    es.addEventListener("studio.connected", markOpen);
+    es.addEventListener("studio.progress", onProgress);
+    for (const evtName of [
+      "turn.completed",
+      "verify.completed",
+      "preview.completed",
+      "restore.completed",
+      "gen.completed",
+      "blueprint.created",
+      "deploy.completed",
+    ]) {
+      es.addEventListener(evtName, onWorkspaceEvent);
+    }
+    es.onerror = () => setSseConnected(false);
+    return () => es.close();
+  }, []);
+
+  useEffect(() => {
+    if (!sendingPrompt) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const p = await callStudioApi("studio.progress");
+        if (!cancelled) setLiveProgress(p.events);
+      } catch {
+        // Ignore transient poll errors while turn runs
+      }
+    };
+    void poll();
+    const timer = setInterval(() => void poll(), 450);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [sendingPrompt]);
+
+  async function loadInspector() {
+    setLoadingInspector(true);
+    try {
+      const snap = await callStudioApi("studio.inspector");
+      setInspector(snap);
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : "Failed inspecting workspace" });
+    } finally {
+      setLoadingInspector(false);
+    }
+  }
+
+  async function runGenerator(dryRun: boolean) {
+    if (!genName.trim()) return;
+    setRunningGen(true);
+    setBanner(null);
+    try {
+      const fieldList = genFields
+        .split(/[\s,]+/)
+        .map((x) => x.trim())
+        .filter(Boolean);
+      const res = await callStudioApi("studio.gen", {
+        kind: genKind,
+        name: genName.trim(),
+        fields: fieldList,
+        db: genDb,
+        "dry_run?": dryRun,
+      });
+      setGenOutput(res.output || "(no output)");
+      await refreshState();
+      setBanner({
+        kind: res["ok?"] ? "ok" : "error",
+        text: res["ok?"]
+          ? dryRun
+            ? `Generator dry-run ready for ${genKind} ${genName}`
+            : `Generated ${genKind} ${genName}${res.checkpoint_id ? ` (checkpoint ${res.checkpoint_id})` : ""}`
+          : "Generator returned non-zero status — check output below.",
+      });
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : "Generator failed" });
+    } finally {
+      setRunningGen(false);
+    }
+  }
+
+  function pickBlueprint(bp: BlueprintCardItem) {
+    setSelectedBp(bp.id);
+    const cleanSlug = bp.id.replace(/[^a-z0-9-]/g, "-");
+    setBpAppName(`my-${cleanSlug}`);
+    setBpTargetDir(`apps/my-${cleanSlug}`);
+    if (bp["requires_modb?"]) {
+      setBpDb("modb");
+    } else {
+      setBpDb(bp.default_db);
+    }
+  }
+
+  async function scaffoldBlueprint() {
+    setRunningBp(true);
+    setBanner(null);
+    try {
+      const res = await callStudioApi("studio.blueprint", {
+        blueprint: selectedBp,
+        app_name: bpAppName.trim().toLowerCase(),
+        target_dir: bpTargetDir.trim(),
+        db: bpDb,
+      });
+      setBpResult(res);
+      await refreshState();
+      setBanner({
+        kind: res["ok?"] ? "ok" : "error",
+        text: res["ok?"]
+          ? `Scaffolded ${res.blueprint} into ${res.target_path}`
+          : "Blueprint scaffold returned an error — inspect output.",
+      });
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : "Blueprint scaffold failed" });
+    } finally {
+      setRunningBp(false);
+    }
+  }
+
+  async function runDeploy(mode: string) {
+    setRunningDeploy(mode);
+    setBanner(null);
+    try {
+      const res = await callStudioApi("studio.deploy", {
+        mode,
+        host: deployHost.trim() || null,
+        domain: null,
+        service_name: deployService.trim() || null,
+        force_unverified: false,
+      });
+      setDeployOut(res);
+      await refreshState();
+      if (mode === "build-plan" || mode === "deploy-init" || mode === "build") {
+        void loadInspector();
+      }
+      setBanner({
+        kind: res["ok?"] ? "ok" : "error",
+        text: res["ok?"] ? `${mode} succeeded` : `${mode} reported an issue — check output below.`,
+      });
+    } catch (err) {
+      setBanner({ kind: "error", text: err instanceof Error ? err.message : `${mode} failed` });
+    } finally {
+      setRunningDeploy(null);
+    }
+  }
 
   const configDirty =
     provider !== state.session.config.provider ||
@@ -354,6 +562,10 @@ export default function Studio({ initial_state }: StudioPageProps) {
                 <Badge variant={tileBadgeVariant(state.readiness.overall_status === "partial" ? "not_run" : state.readiness.overall_status)}>
                   {state.readiness.ready_count}/{state.readiness.total_count} Gates
                 </Badge>
+                <Badge variant={sseConnected ? "success" : "outline"} className="text-[11px] gap-1">
+                  <Activity className="size-3" />
+                  {sseConnected ? "Live SSE" : "SSE Ready"}
+                </Badge>
               </div>
               <p className="text-xs text-muted-foreground">
                 Local-first verified builder · Safe checkpoints · MoBrowse visual QA
@@ -546,21 +758,93 @@ export default function Studio({ initial_state }: StudioPageProps) {
                         {turn.files_written.join(", ") || "no files"} · {turn.input_tokens + turn.output_tokens} tok
                         {turn.micro_usd > 0 ? ` · ${formatMicroUsd(turn.micro_usd)}` : " · $0.00"}
                       </span>
-                      {turn.checkpoint_id && (
-                        <Button
-                          size="sm"
-                          variant="ghost"
-                          className="h-6 px-2 text-[11px]"
-                          onClick={() => restoreCheckpoint(turn.checkpoint_id)}
-                          disabled={restoringId === turn.checkpoint_id}
-                        >
-                          <RotateCcw className="size-3 mr-1" />
-                          Undo
-                        </Button>
-                      )}
+                      <div className="flex items-center gap-1">
+                        {turn.diffs && turn.diffs.length > 0 && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() =>
+                              setOpenDiffTurns((prev) => ({ ...prev, [turn.id]: !prev[turn.id] }))
+                            }
+                          >
+                            {openDiffTurns[turn.id] ? (
+                              <ChevronDown className="size-3 mr-1" />
+                            ) : (
+                              <ChevronRight className="size-3 mr-1" />
+                            )}
+                            Diffs ({turn.diffs.length})
+                          </Button>
+                        )}
+                        {turn.checkpoint_id && (
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            className="h-6 px-2 text-[11px]"
+                            onClick={() => restoreCheckpoint(turn.checkpoint_id)}
+                            disabled={restoringId === turn.checkpoint_id}
+                          >
+                            <RotateCcw className="size-3 mr-1" />
+                            Undo
+                          </Button>
+                        )}
+                      </div>
                     </div>
+                    {openDiffTurns[turn.id] && turn.diffs && turn.diffs.length > 0 && (
+                      <div className="mt-2 space-y-2 border-t border-border pt-2">
+                        {turn.diffs.map((d) => (
+                          <div key={`${turn.id}-${d.path}`} className="rounded border border-border bg-muted/40 overflow-hidden">
+                            <div className="px-2.5 py-1 border-b border-border flex items-center justify-between text-[11px] font-mono">
+                              <span className="flex items-center gap-1 font-medium">
+                                <FileDiffIcon className="size-3" />
+                                {d.path}
+                              </span>
+                              <span className="flex items-center gap-1.5">
+                                <span className="text-emerald-600 dark:text-emerald-400">+{d.added_lines}</span>
+                                <span className="text-destructive">-{d.removed_lines}</span>
+                              </span>
+                            </div>
+                            <pre className="p-2 text-[10px] font-mono overflow-x-auto max-h-40 whitespace-pre-wrap">
+                              {d.preview.split("\n").map((ln, idx) => (
+                                <div
+                                  key={idx}
+                                  className={
+                                    ln.startsWith("+") && !ln.startsWith("+++")
+                                      ? "text-emerald-700 dark:text-emerald-300"
+                                      : ln.startsWith("-") && !ln.startsWith("---")
+                                        ? "text-destructive"
+                                        : "text-muted-foreground"
+                                  }
+                                >
+                                  {ln}
+                                </div>
+                              ))}
+                            </pre>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 ))
+              )}
+              {sendingPrompt && (
+                <div className="rounded-lg border border-border bg-muted/50 p-3 space-y-2">
+                  <div className="flex items-center gap-2 text-xs font-medium">
+                    <Loader2 className="size-3.5 animate-spin" />
+                    Live Builder Pipeline
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {liveProgress.length === 0 ? (
+                      <Badge variant="outline" className="text-[10px]">starting...</Badge>
+                    ) : (
+                      liveProgress.map((ev) => (
+                        <Badge key={`${ev.run_id}-${ev.seq}`} variant="secondary" className="text-[10px] font-mono">
+                          {ev.turn > 0 ? `T${ev.turn}: ` : ""}{ev.stage}
+                        </Badge>
+                      ))
+                    )}
+                  </div>
+                </div>
               )}
             </div>
 
@@ -620,14 +904,32 @@ export default function Studio({ initial_state }: StudioPageProps) {
         <div className="lg:col-span-7 flex flex-col">
           <Tabs value={activeTab} onValueChange={setActiveTab} className="w-full">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <TabsList>
+              <TabsList className="flex-wrap h-auto">
                 <TabsTrigger value="readiness">
                   <ShieldCheck className="size-3.5 mr-1.5" />
-                  Launch Readiness ({state.readiness.ready_count}/{state.readiness.total_count})
+                  Readiness ({state.readiness.ready_count}/{state.readiness.total_count})
                 </TabsTrigger>
                 <TabsTrigger value="preview">
                   <Monitor className="size-3.5 mr-1.5" />
-                  MoBrowse Preview
+                  Preview
+                </TabsTrigger>
+                <TabsTrigger
+                  value="inspector"
+                  onClick={() => {
+                    if (!inspector) void loadInspector();
+                  }}
+                >
+                  <Database className="size-3.5 mr-1.5" />
+                  Inspector
+                </TabsTrigger>
+                <TabsTrigger
+                  value="scaffold"
+                  onClick={() => {
+                    if (!inspector) void loadInspector();
+                  }}
+                >
+                  <Rocket className="size-3.5 mr-1.5" />
+                  Scaffold &amp; Ship
                 </TabsTrigger>
                 <TabsTrigger
                   value="files"
@@ -640,7 +942,7 @@ export default function Studio({ initial_state }: StudioPageProps) {
                 </TabsTrigger>
                 <TabsTrigger value="checkpoints">
                   <Clock className="size-3.5 mr-1.5" />
-                  Checkpoints ({state.checkpoints.length})
+                  Undo ({state.checkpoints.length})
                 </TabsTrigger>
               </TabsList>
             </div>
@@ -891,6 +1193,278 @@ export default function Studio({ initial_state }: StudioPageProps) {
                         </Button>
                       </div>
                     ))
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            {/* Tab 5: Inspector (Feature Specs, SQLite & MoDB Tables, Modb.World Approvals) */}
+            <TabsContent value="inspector" className="space-y-3">
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <Database className="size-4" />
+                      Workspace Inspector
+                    </CardTitle>
+                    <CardDescription>
+                      Read-only `.feature.md` Executable Feature Maps, SQLite/MoDB tables, and speculative approvals.
+                    </CardDescription>
+                  </div>
+                  <Button size="sm" variant="outline" onClick={() => void loadInspector()} disabled={loadingInspector}>
+                    {loadingInspector ? <Loader2 className="size-3.5 animate-spin" /> : <RefreshCw className="size-3.5" />}
+                    Refresh
+                  </Button>
+                </CardHeader>
+                <CardContent className="space-y-4">
+                  {!inspector ? (
+                    <p className="text-xs text-muted-foreground">Click Refresh to inspect specs and storage engines.</p>
+                  ) : (
+                    <>
+                      <div className="space-y-2">
+                        <h4 className="text-xs font-semibold">Executable Feature Maps ({inspector.specs.length})</h4>
+                        {inspector.specs.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">No `.feature.md` files found under workspace.</p>
+                        ) : (
+                          <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                            {inspector.specs.map((sp) => (
+                              <div key={sp.path} className="rounded-lg border border-border p-3 space-y-1.5">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold truncate">{sp.title}</span>
+                                  <Badge variant="outline">{sp.scenarios} scenario(s)</Badge>
+                                </div>
+                                <p className="text-[11px] font-mono text-muted-foreground">{sp.path}</p>
+                                <pre className="text-[10px] font-mono bg-muted/50 rounded p-2 whitespace-pre-wrap max-h-24 overflow-y-auto">
+                                  {sp.preview}
+                                </pre>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+
+                      <Separator />
+
+                      <div className="space-y-2">
+                        <h4 className="text-xs font-semibold">SQLite &amp; MoDB Databases ({inspector.databases.length})</h4>
+                        {inspector.databases.length === 0 ? (
+                          <p className="text-xs text-muted-foreground">
+                            No `.sqlite` or `.modb` database files generated yet in this workspace.
+                          </p>
+                        ) : (
+                          inspector.databases.map((db) => (
+                            <div key={db.path} className="rounded-lg border border-border p-3 space-y-2">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="text-xs font-mono font-semibold">{db.path}</span>
+                                <div className="flex items-center gap-1.5">
+                                  <Badge variant="secondary">{db.kind}</Badge>
+                                  <Badge variant="outline">{db.size_bytes} B</Badge>
+                                </div>
+                              </div>
+                              {db.error && <p className="text-xs text-destructive">{db.error}</p>}
+                              {db.tables.map((t) => (
+                                <div key={`${db.path}-${t.name}`} className="rounded bg-muted/40 p-2 space-y-1">
+                                  <div className="flex items-center justify-between text-[11px] font-mono">
+                                    <span className="font-semibold">{t.name}</span>
+                                    <span className="text-muted-foreground">{t.row_count} row(s)</span>
+                                  </div>
+                                  {t.sample_rows.length > 0 && (
+                                    <pre className="text-[10px] font-mono text-muted-foreground overflow-x-auto max-h-28">
+                                      {t.sample_rows.join("\n")}
+                                    </pre>
+                                  )}
+                                </div>
+                              ))}
+                              {db.audit_tail.length > 0 && (
+                                <div className="space-y-1">
+                                  <span className="text-[11px] font-semibold">MoDB Ledger Audit Tail</span>
+                                  <pre className="text-[10px] font-mono bg-muted rounded p-2 overflow-x-auto">
+                                    {db.audit_tail.join("\n")}
+                                  </pre>
+                                </div>
+                              )}
+                            </div>
+                          ))
+                        )}
+                      </div>
+
+                      {inspector.approvals.length > 0 && (
+                        <>
+                          <Separator />
+                          <div className="space-y-2">
+                            <h4 className="text-xs font-semibold">Speculative Modb.World Approvals ({inspector.approvals.length})</h4>
+                            {inspector.approvals.map((ap) => (
+                              <div key={ap.world_id} className="rounded-lg border border-border p-3 flex items-center justify-between gap-2">
+                                <div>
+                                  <p className="text-xs font-semibold">{ap.action_name} · {ap.world_id}</p>
+                                  <p className="text-[11px] text-muted-foreground">{ap.principal} — {ap.reason}</p>
+                                </div>
+                                <Badge variant="warning">{ap.status}</Badge>
+                              </div>
+                            ))}
+                          </div>
+                        </>
+                      )}
+                    </>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            {/* Tab 6: Scaffold (`arvo gen` + Verified Blueprints) & Ship (`arvo build` / `arvo deploy`) */}
+            <TabsContent value="scaffold" className="space-y-3">
+              {/* Generators */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <Layers className="size-4" />
+                    Code Generators (<code>arvo gen</code>)
+                  </CardTitle>
+                  <CardDescription>
+                    Generate inspectable vertical slices (Mo module, React page, Feature Map, mutant) with automatic checkpoints.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                    <Select value={genKind} onValueChange={setGenKind}>
+                      <SelectTrigger className="text-xs h-8">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {["resource", "auth", "page", "job", "mcp-tool", "ai-agent", "approval-action"].map((k) => (
+                          <SelectItem key={k} value={k}>{k}</SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                    <Input value={genName} onChange={(e) => setGenName(e.target.value)} placeholder="Name" className="h-8 text-xs font-mono" />
+                    <Input value={genFields} onChange={(e) => setGenFields(e.target.value)} placeholder="title:Text,amount:Int" className="h-8 text-xs font-mono" />
+                    <Select value={genDb} onValueChange={setGenDb}>
+                      <SelectTrigger className="text-xs h-8">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="modb">modb</SelectItem>
+                        <SelectItem value="sqlite">sqlite</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    <Button size="sm" variant="outline" disabled={runningGen} onClick={() => void runGenerator(true)}>
+                      {runningGen ? <Loader2 className="size-3.5 animate-spin" /> : "Dry Run"}
+                    </Button>
+                    <Button size="sm" disabled={runningGen} onClick={() => void runGenerator(false)}>
+                      {runningGen ? <Loader2 className="size-3.5 animate-spin" /> : "Apply (Checkpoint)"}
+                    </Button>
+                  </div>
+                  {genOutput && (
+                    <pre className="text-[11px] font-mono bg-muted rounded p-2.5 overflow-x-auto max-h-36 whitespace-pre-wrap">
+                      {genOutput}
+                    </pre>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* Verified Blueprints */}
+              <Card>
+                <CardHeader className="pb-3">
+                  <CardTitle className="text-sm">Verified Business Blueprints (<code>arvo new --blueprint</code>)</CardTitle>
+                  <CardDescription>
+                    Scaffold production-verified full-stack foundations ready for Arvo Studio customization.
+                  </CardDescription>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2">
+                    {state.blueprints.map((bp) => (
+                      <button
+                        key={bp.id}
+                        type="button"
+                        onClick={() => pickBlueprint(bp)}
+                        className={`text-left rounded-lg border p-3 space-y-1.5 cursor-pointer transition-colors ${
+                          selectedBp === bp.id ? "border-primary bg-primary/5" : "border-border hover:bg-muted/40"
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span className="text-xs font-semibold">{bp.name}</span>
+                          <Badge variant="outline" className="text-[10px]">
+                            {bp["requires_modb?"] ? "modb" : "modb|sqlite"}
+                          </Badge>
+                        </div>
+                        <p className="text-[11px] text-muted-foreground">{bp.tagline}</p>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-4 gap-2">
+                    <Input value={bpAppName} onChange={(e) => setBpAppName(e.target.value)} placeholder="app-name" className="h-8 text-xs font-mono" />
+                    <Input value={bpTargetDir} onChange={(e) => setBpTargetDir(e.target.value)} placeholder="apps/my-app" className="h-8 text-xs font-mono md:col-span-2" />
+                    <Select
+                      value={bpDb}
+                      onValueChange={setBpDb}
+                      disabled={state.blueprints.find((b) => b.id === selectedBp)?.["requires_modb?"]}
+                    >
+                      <SelectTrigger className="text-xs h-8">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="modb">modb</SelectItem>
+                        <SelectItem value="sqlite">sqlite</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <Button size="sm" onClick={() => void scaffoldBlueprint()} disabled={runningBp}>
+                    {runningBp ? <Loader2 className="size-3.5 animate-spin" /> : "Scaffold Blueprint"}
+                  </Button>
+                  {bpResult && (
+                    <div className="rounded border border-border bg-muted/40 p-2.5 space-y-1 text-xs">
+                      <p className="font-mono font-semibold">{bpResult.studio_cmd}</p>
+                      <pre className="text-[10px] font-mono overflow-x-auto max-h-28 whitespace-pre-wrap">
+                        {bpResult.output}
+                      </pre>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              {/* Build & Ship */}
+              <Card>
+                <CardHeader className="pb-3 flex flex-row items-center justify-between space-y-0">
+                  <div>
+                    <CardTitle className="flex items-center gap-2 text-sm">
+                      <GitBranch className="size-4" />
+                      Build &amp; Ship (<code>arvo build</code> / <code>deploy --blue-green</code>)
+                    </CardTitle>
+                    <CardDescription>
+                      {inspector?.git["available?"]
+                        ? `Branch: ${inspector.git.branch} · Working tree dirty files: ${inspector.git.dirty_count}`
+                        : "Git status optional; Verify Full required before live shipping."}
+                    </CardDescription>
+                  </div>
+                  <Badge variant={state.readiness.overall_status === "ready" ? "success" : "warning"}>
+                    {state.readiness.ready_count}/{state.readiness.total_count} Gates
+                  </Badge>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
+                    <Input value={deployHost} onChange={(e) => setDeployHost(e.target.value)} placeholder="target.exe.xyz (for deploy)" className="h-8 text-xs font-mono" />
+                    <Input value={deployService} onChange={(e) => setDeployService(e.target.value)} placeholder="systemd service name (optional)" className="h-8 text-xs font-mono" />
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {(["build-plan", "build", "deploy-init", "deploy-plan", "deploy-run"] as const).map((m) => (
+                      <Button
+                        key={m}
+                        size="sm"
+                        variant={m === "deploy-run" ? "default" : "outline"}
+                        disabled={runningDeploy !== null}
+                        onClick={() => void runDeploy(m)}
+                      >
+                        {runningDeploy === m && <Loader2 className="size-3 animate-spin" />}
+                        {m}
+                      </Button>
+                    ))}
+                  </div>
+                  {deployOut && (
+                    <pre className="text-[11px] font-mono bg-muted rounded p-2.5 overflow-x-auto max-h-40 whitespace-pre-wrap">
+                      {deployOut.plan_json || deployOut.output}
+                    </pre>
                   )}
                 </CardContent>
               </Card>

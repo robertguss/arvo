@@ -13,7 +13,10 @@ api
 
   get "/" Routes.home
   get "/healthz" Routes.healthz
+  get "/api/studio/events" Routes.stream_events
   get "/api/studio/state" Routes.get_state
+  get "/api/studio/progress" Routes.get_progress
+  get "/api/studio/inspector" Routes.get_inspector
   get "/api/studio/file" Routes.get_file
   post "/api/studio/file" Routes.save_file
   post "/api/studio/config" Routes.save_config
@@ -21,6 +24,9 @@ api
   post "/api/studio/verify" Routes.post_verify
   post "/api/studio/preview" Routes.post_preview
   post "/api/studio/restore" Routes.post_restore
+  post "/api/studio/gen" Routes.post_gen
+  post "/api/studio/blueprint" Routes.post_blueprint
+  post "/api/studio/deploy" Routes.post_deploy
   get "/api/studio/dossier" Routes.get_dossier
 
   status StudioModels.BadRequest(_) = 400
@@ -63,6 +69,14 @@ test "Arvo Studio API serves Inertia UI, enforces path safety, edits via prompt,
       (
         Command.spec("arvo", ["verify", "--tier", "fast"]),
         Command.ok_output("Arvo Verify [tier=fast] => PASS\n")
+      ),
+      (
+        Command.spec("arvo", ["gen", "resource", "Note", "title:Text", "--db", "modb", "--dry-run"]),
+        Command.ok_output("Planned Note resource\n")
+      ),
+      (
+        Command.spec("arvo", ["build", "--dry-run"]),
+        Command.ok_output("{\"mode\":\"build\",\"out_dir\":\".arvo/dist\"}\n")
       )
     ])
   )
@@ -155,4 +169,56 @@ test "Arvo Studio API serves Inertia UI, enforces path safety, edits via prompt,
     StudioModels.VerifyInput(tier: "fast")
   ).1
   assert v_res.status == 200 and v_res.text.contains?("\"tier\":\"fast\"")
+
+  # 7. v0.2 SSE events, progress, inspector, gen, blueprint safety, and readiness-gated deploy
+  ev_res = WebTest.get(guest, app, "/api/studio/events").1
+  assert ev_res.status == 200 and
+    ev_res.header("Content-Type") == Some("text/event-stream; charset=utf-8") and
+    ev_res.text.contains?("event: studio.progress")
+
+  pr_res = WebTest.get(guest, app, "/api/studio/progress").1
+  assert pr_res.status == 200 and pr_res.text.contains?("completed")
+
+  ins_res = WebTest.get(guest, app, "/api/studio/inspector").1
+  assert ins_res.status == 200 and ins_res.text.contains?("\"databases\":")
+
+  bad_gen = WebTest.post_json(
+    guest,
+    app,
+    "/api/studio/gen",
+    StudioModels.GenInput(kind: "rm_rf", name: "Note", fields: [], db: "modb", dry_run?: true)
+  ).1
+  assert bad_gen.status == 400
+
+  ok_gen = WebTest.post_json(
+    guest,
+    app,
+    "/api/studio/gen",
+    StudioModels.GenInput(kind: "resource", name: "Note", fields: ["title:Text"], db: "modb", dry_run?: true)
+  ).1
+  assert ok_gen.status == 200 and ok_gen.text.contains?("Planned Note resource")
+
+  bad_bp = WebTest.post_json(
+    guest,
+    app,
+    "/api/studio/blueprint",
+    StudioModels.BlueprintScaffoldInput(blueprint: "ai-helpdesk", app_name: "demo", target_dir: "../escape", db: "modb")
+  ).1
+  assert bad_bp.status == 400
+
+  plan_dep = WebTest.post_json(
+    guest,
+    app,
+    "/api/studio/deploy",
+    StudioModels.DeployActionInput(mode: "build-plan", host: None, domain: None, service_name: None, force_unverified: None)
+  ).1
+  assert plan_dep.status == 200 and plan_dep.text.contains?(".arvo/dist")
+
+  gated_dep = WebTest.post_json(
+    guest,
+    app,
+    "/api/studio/deploy",
+    StudioModels.DeployActionInput(mode: "deploy-run", host: Some("demo.exe.xyz"), domain: None, service_name: None, force_unverified: None)
+  ).1
+  assert gated_dep.status == 400
 end

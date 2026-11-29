@@ -9,11 +9,17 @@ resolve_mo_bin,
 run_verify_tier,
 run_mobrowse_preview,
 check_and_test_entry,
+check_and_test_full,
 explain_errors,
-load_guide_context
+load_guide_context,
+inspect_workspace,
+run_gen_action,
+run_blueprint_scaffold,
+run_deploy_action
 use Command
 use Http
 use Json
+use StudioCheckpoints
 use StudioModels
 
 fn skip_workspace_dir?(name: Text, rel: Text) : Bool
@@ -552,14 +558,19 @@ fn parse_mo_test_totals(stdout: Text) : (Bool, Int, Int, Text)
   (ok?, passed, failed + errors, detail)
 end
 
-## Runs `mo check` -> optional `mo fix` -> `mo test --json` on `entry` via runner or confined `Command`.
-fn check_and_test_entry(cmd: Command, net: Network, env: Env, entry: Text) : (
-  Bool,
-  Text,
-  List(Text),
-  Text
-)
-  if call_runner(env, net, "/run/check-test", Json.Object({"entry": Json.String(entry)}), 150) is Some(r_res)
+## Runs `mo check` -> optional `mo fix` -> `mo test --json` plus optional `arvo contracts` + `tsc`.
+fn check_and_test_full(
+  cmd: Command,
+  net: Network,
+  env: Env,
+  entry: Text,
+  check_contracts?: Bool
+) : (Bool, Text, List(Text), Text)
+  req_body = Json.Object({
+    "entry": Json.String(entry),
+    "check_contracts": Json.Boolean(check_contracts?)
+  })
+  if call_runner(env, net, "/run/check-test", req_body, 180) is Some(r_res)
     return case r_res
       Error(re): (false, "runner", [], re)
       Ok(doc):
@@ -609,11 +620,29 @@ fn check_and_test_entry(cmd: Command, net: Network, env: Env, entry: Text) : (
     return (false, "mo_test", extract_error_codes(combined_t), combined_t)
   end
   tot = parse_mo_test_totals(tst.stdout)
-  if tot.0
-    (true, "passed", [], tot.3)
-  else
-    (false, "mo_test", extract_error_codes(combined_t), tot.3)
+  if not tot.0
+    return (false, "mo_test", extract_error_codes(combined_t), tot.3)
   end
+  if check_contracts?
+    case run_arvo_cli(cmd, env, ["contracts", "--check"], 60)
+      Ok(co) if co.ok?: Unit
+      Ok(co):
+        cout = "#{co.stdout}\n#{co.stderr}".trim
+        return (false, "contracts", extract_error_codes(cout), cout)
+      Error(_): Unit
+    end
+  end
+  (true, "passed", [], tot.3)
+end
+
+## Runs `mo check` -> optional `mo fix` -> `mo test --json` on `entry` via runner or confined `Command`.
+fn check_and_test_entry(cmd: Command, net: Network, env: Env, entry: Text) : (
+  Bool,
+  Text,
+  List(Text),
+  Text
+)
+  check_and_test_full(cmd, net, env, entry, false)
 end
 
 ## Looks up deterministic error fixes from `arvo guide --error <codes>`.
@@ -834,6 +863,412 @@ fn run_mobrowse_preview(
       captured_at: clock.now.to_text
     )
   )
+end
+
+fn scan_feature_specs(rf: ReadFiles) : List(StudioModels.FeatureSpecInfo)
+  ws_files = list_workspace_files(rf).filter(fn(p) p.ends_with?(".feature.md") end)
+  var specs = []
+  for p in ws_files.take(20)
+    raw = case rf.read_text(p)
+      Ok(s): s
+      Error(_): ""
+    end
+    lines = raw.split("\n").take(80)
+    var title = p
+    var scenarios = 0
+    var preview_lines = []
+    for ln in lines
+      t = ln.trim
+      if title == p and t.starts_with?("# ")
+        title = (t.drop_prefix("# ") or p).trim
+      end
+      if t.starts_with?("Scenario:") or t.starts_with?("Scenario Outline:")
+        scenarios += 1
+      end
+      if not t.empty? and preview_lines.size < 8
+        preview_lines = preview_lines.append(t)
+      end
+    end
+    specs = specs.append(
+      StudioModels.FeatureSpecInfo(
+        path: p,
+        title: title,
+        scenarios: scenarios,
+        preview: preview_lines.join("\n")
+      )
+    )
+  end
+  specs
+end
+
+fn json_string_list(doc: Json, key: Text) : List(Text)
+  case doc.path(key)
+    Some(Json.Array(items)): items.filter_map(fn(x)
+      case x
+        Json.String(s): Some(s)
+        Json.Null | Json.Boolean(_) | Json.Number(_) | Json.Array(_) | Json.Object(_): None
+      end
+    end)
+    Some(_) | None: []
+  end
+end
+
+fn decode_database_info(d: Json) : StudioModels.DatabaseInfo
+  tbls = case d.path("tables")
+    Some(Json.Array(items)):
+      items.map(fn(t)
+        StudioModels.TablePreview(
+          name: t.text_at("name") or "",
+          row_count: t.int_at("row_count") or 0,
+          columns: json_string_list(t, "columns"),
+          sample_rows: json_string_list(t, "sample_rows")
+        )
+      end)
+    Some(_) | None: []
+  end
+  StudioModels.DatabaseInfo(
+    path: d.text_at("path") or "",
+    kind: d.text_at("kind") or "sqlite",
+    size_bytes: d.int_at("size_bytes") or 0,
+    tables: tbls,
+    audit_tail: json_string_list(d, "audit_tail"),
+    error: d.text_at("error")
+  )
+end
+
+fn decode_approval_item(a: Json) : StudioModels.ApprovalItem
+  StudioModels.ApprovalItem(
+    db_path: a.text_at("db_path") or "",
+    world_id: a.text_at("world_id") or "",
+    action_name: a.text_at("action_name") or "world.fork",
+    principal: a.text_at("principal") or "agent",
+    reason: a.text_at("reason") or "",
+    status: a.text_at("status") or "pending",
+    diff_summary: a.text_at("diff_summary") or ""
+  )
+end
+
+fn decode_git_summary(g: Json) : StudioModels.GitSummary
+  StudioModels.GitSummary(
+    available?: g.bool_at("available") or false,
+    branch: g.text_at("branch") or "",
+    dirty_count: g.int_at("dirty_count") or 0,
+    remote_url: g.text_at("remote_url") or ""
+  )
+end
+
+## Collects `.feature.md` specs plus SQLite/MoDB tables, pending `Modb.World` approvals, and Git state.
+fn inspect_workspace(rf: ReadFiles, _cmd: Command, net: Network, env: Env) : StudioModels.InspectorSnapshot
+  specs = scan_feature_specs(rf)
+  var dbs = []
+  var approvals = []
+  var git = StudioModels.GitSummary(available?: false, branch: "", dirty_count: 0, remote_url: "")
+  var runner_ok? = false
+
+  if call_runner(env, net, "/run/inspect", Json.Object({}), 45) is Some(r_res)
+    if r_res is Ok(doc)
+      runner_ok? = true
+      if doc.path("databases") is Some(Json.Array(items))
+        dbs = items.map(decode_database_info)
+      end
+      if doc.path("approvals") is Some(Json.Array(items))
+        approvals = items.map(decode_approval_item)
+      end
+      if doc.path("git") is Some(gdoc)
+        git = decode_git_summary(gdoc)
+      end
+    end
+  end
+
+  if not runner_ok?
+    for fp in list_workspace_files(rf)
+      low = fp.ascii_lowercase
+      if low.ends_with?(".sqlite") or low.ends_with?(".sqlite3") or low.ends_with?(".db") or
+        low.ends_with?(".modb")
+        sz = case rf.read_bytes(fp)
+          Ok(bs): bs.size
+          Error(_): 0
+        end
+        k = if low.ends_with?(".modb"): "modb" else: "sqlite"
+        dbs = dbs.append(
+          StudioModels.DatabaseInfo(
+            path: fp,
+            kind: k,
+            size_bytes: sz,
+            tables: [],
+            audit_tail: [],
+            error: None
+          )
+        )
+      end
+    end
+  end
+
+  StudioModels.InspectorSnapshot(specs: specs, databases: dbs, approvals: approvals, git: git)
+end
+
+## Runs `arvo gen <kind> <name> [fields...] --db <db>` with automatic pre-edit checkpointing.
+fn run_gen_action(
+  files: Files,
+  cmd: Command,
+  net: Network,
+  clock: Clock,
+  env: Env,
+  input: StudioModels.GenInput
+) : Result(StudioModels.GenOutput, Text)
+  kind = input.kind.trim.ascii_lowercase
+  name = input.name.trim
+  db = input.db.trim.ascii_lowercase
+  if not StudioModels.valid_gen_kind?(kind)
+    return Error("invalid generator kind '#{input.kind}'")
+  end
+  if not StudioModels.valid_identifier?(name)
+    return Error("invalid generator name '#{input.name}'")
+  end
+  if db != "modb" and db != "sqlite"
+    return Error("invalid db '#{input.db}' (expected 'modb' or 'sqlite')")
+  end
+  var clean_fields = []
+  for raw_f in input.fields
+    f = raw_f.trim
+    continue if f.empty?
+    if not StudioModels.valid_field_spec?(f)
+      return Error("invalid field spec '#{raw_f}' (expected name:Type)")
+    end
+    clean_fields = clean_fields.append(f)
+  end
+
+  var cp_id = ""
+  if not input.dry_run?
+    var targets = []
+    for cand in ["main.mo", "routes.mo", "arvo.toml"]
+      if files.read_only.exists?(cand)
+        targets = targets.append(cand)
+      end
+    end
+    cp = try StudioCheckpoints.create_checkpoint(files, clock, "arvo gen #{kind} #{name}", targets)
+    cp_id = cp.id
+  end
+
+  if call_runner(
+    env,
+    net,
+    "/run/gen",
+    Json.Object({
+      "kind": Json.String(kind),
+      "name": Json.String(name),
+      "fields": Json.Array(clean_fields.map(fn(s) Json.String(s) end)),
+      "db": Json.String(db),
+      "dry_run": Json.Boolean(input.dry_run?)
+    }),
+    60
+  ) is Some(r_res)
+    doc = try r_res
+    ok? = doc.bool_at("ok") or false
+    out_txt = doc.text_at("output") or ""
+    return Ok(
+      StudioModels.GenOutput(
+        ok?: ok?,
+        dry_run?: input.dry_run?,
+        checkpoint_id: cp_id,
+        output: out_txt,
+        files: list_workspace_files(files.read_only)
+      )
+    )
+  end
+
+  var cli_args = ["gen", kind, name].concat(clean_fields).concat(["--db", db])
+  if input.dry_run?
+    cli_args = cli_args.append("--dry-run")
+  end
+  out = try run_arvo_cli(cmd, env, cli_args, 60)
+  txt = [out.stdout.trim, out.stderr.trim].filter(fn(s) not s.empty? end).join("\n")
+  Ok(
+    StudioModels.GenOutput(
+      ok?: out.ok?,
+      dry_run?: input.dry_run?,
+      checkpoint_id: cp_id,
+      output: txt,
+      files: list_workspace_files(files.read_only)
+    )
+  )
+end
+
+## Scaffolds one of the 3 verified Business-in-a-Box blueprints via `arvo new --blueprint`.
+fn run_blueprint_scaffold(
+  _files: Files,
+  cmd: Command,
+  net: Network,
+  env: Env,
+  input: StudioModels.BlueprintScaffoldInput
+) : Result(StudioModels.BlueprintScaffoldOutput, Text)
+  bp = input.blueprint.trim.ascii_lowercase
+  if bp != "ai-helpdesk" and bp != "client-portal" and bp != "paid-community"
+    return Error("unknown blueprint '#{input.blueprint}'")
+  end
+  app_name = input.app_name.trim.ascii_lowercase
+  if not StudioModels.valid_identifier?(app_name)
+    return Error("invalid app_name '#{input.app_name}'")
+  end
+  tdir = StudioModels.normalize_rel_path(if input.target_dir.trim.empty?: app_name else: input.target_dir)
+  if not StudioModels.is_safe_workspace_path?(tdir)
+    return Error("unsafe target_dir '#{input.target_dir}'")
+  end
+  db = input.db.trim.ascii_lowercase
+  if db != "modb" and db != "sqlite"
+    return Error("invalid db '#{input.db}' (expected 'modb' or 'sqlite')")
+  end
+  if bp == "ai-helpdesk" and db != "modb"
+    return Error("blueprint 'ai-helpdesk' requires db='modb'")
+  end
+
+  if call_runner(
+    env,
+    net,
+    "/run/blueprint",
+    Json.Object({
+      "blueprint": Json.String(bp),
+      "app_name": Json.String(app_name),
+      "target_dir": Json.String(tdir),
+      "db": Json.String(db)
+    }),
+    90
+  ) is Some(r_res)
+    doc = try r_res
+    return Ok(
+      StudioModels.BlueprintScaffoldOutput(
+        ok?: doc.bool_at("ok") or false,
+        blueprint: bp,
+        target_path: doc.text_at("target_path") or tdir,
+        studio_cmd: doc.text_at("studio_cmd") or "arvo studio --app #{tdir}",
+        output: doc.text_at("output") or "",
+        files: json_string_list(doc, "files")
+      )
+    )
+  end
+
+  out = try run_arvo_cli(
+    cmd,
+    env,
+    ["new", app_name, "--blueprint", bp, "--db", db, "--dir", tdir],
+    90
+  )
+  txt = [out.stdout.trim, out.stderr.trim].filter(fn(s) not s.empty? end).join("\n")
+  Ok(
+    StudioModels.BlueprintScaffoldOutput(
+      ok?: out.ok?,
+      blueprint: bp,
+      target_path: tdir,
+      studio_cmd: "arvo studio --app #{tdir}",
+      output: txt,
+      files: []
+    )
+  )
+end
+
+## Executes `arvo build` / `arvo deploy` actions with readiness enforcement before live shipping.
+fn run_deploy_action(
+  files: Files,
+  cmd: Command,
+  net: Network,
+  clock: Clock,
+  env: Env,
+  readiness: StudioModels.ReadinessSummary,
+  input: StudioModels.DeployActionInput
+) : Result(StudioModels.DeployActionOutput, Text)
+  mode = input.mode.trim.ascii_lowercase
+  if mode != "build-plan" and
+    mode != "build" and
+    mode != "deploy-init" and
+    mode != "deploy-plan" and
+    mode != "deploy-run"
+    return Error("invalid deploy mode '#{input.mode}'")
+  end
+  host = (input.host or "").trim
+  if not host.empty? and not StudioModels.valid_deploy_host?(host)
+    return Error("invalid deploy host '#{host}'")
+  end
+  dom = (input.domain or "").trim
+  if not dom.empty? and not StudioModels.valid_deploy_domain?(dom)
+    return Error("invalid deploy domain '#{dom}'")
+  end
+  svc = (input.service_name or "").trim.ascii_lowercase
+  if not svc.empty? and not StudioModels.valid_identifier?(svc)
+    return Error("invalid service_name '#{svc}'")
+  end
+
+  if mode == "deploy-run" and readiness.overall_status != "ready" and
+    not (input.force_unverified or false)
+    return Error(
+      "Launch Readiness gates are #{readiness.ready_count}/#{readiness.total_count} (#{readiness
+        .overall_status}). Run Verify Full first."
+    )
+  end
+
+  if mode == "deploy-init" and files.read_only.exists?("arvo.toml")
+    _cp = try StudioCheckpoints.create_checkpoint(files, clock, "arvo deploy init", ["arvo.toml"])
+  end
+
+  if call_runner(
+    env,
+    net,
+    "/run/deploy",
+    Json.Object({
+      "mode": Json.String(mode),
+      "host": Json.String(host),
+      "domain": Json.String(dom),
+      "service_name": Json.String(svc)
+    }),
+    300
+  ) is Some(r_res)
+    doc = try r_res
+    return Ok(
+      StudioModels.DeployActionOutput(
+        ok?: doc.bool_at("ok") or false,
+        mode: mode,
+        output: doc.text_at("output") or "",
+        plan_json: doc.text_at("plan_json") or ""
+      )
+    )
+  end
+
+  cli_args = if mode == "build-plan"
+    ["build", "--dry-run"]
+  else if mode == "build"
+    ["build"]
+  else if mode == "deploy-init"
+    var xs = ["deploy", "init"]
+    if not host.empty?
+      xs = xs.concat(["--host", host])
+    end
+    if not svc.empty?
+      xs = xs.concat(["--service", svc])
+    end
+    xs
+  else if mode == "deploy-plan"
+    var xs = ["deploy"]
+    if not host.empty?
+      xs = xs.append(host)
+    end
+    if not svc.empty?
+      xs = xs.concat(["--service", svc])
+    end
+    xs.append("--dry-run")
+  else
+    var xs = ["deploy"]
+    if not host.empty?
+      xs = xs.append(host)
+    end
+    if not svc.empty?
+      xs = xs.concat(["--service", svc])
+    end
+    xs.concat(["--blue-green", "--allow-dirty"])
+  end
+  out = try run_arvo_cli(cmd, env, cli_args, 180)
+  stdout = out.stdout.trim
+  txt = [stdout, out.stderr.trim].filter(fn(s) not s.empty? end).join("\n")
+  pjson = if (mode == "build-plan" or mode == "deploy-plan") and stdout.starts_with?("{"): stdout else: ""
+  Ok(StudioModels.DeployActionOutput(ok?: out.ok?, mode: mode, output: txt, plan_json: pjson))
 end
 
 test "StudioVerify aggregates readiness tiles, extracts error codes, and parses mo test totals"

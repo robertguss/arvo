@@ -1,6 +1,22 @@
 ## Shared data contracts, 2026 model presets, session persistence, and workspace path safety for Arvo Studio.
 module StudioModels
 expose FilePatch(..),
+FileDiff(..),
+ProgressEvent(..),
+ProgressOutput(..),
+FeatureSpecInfo(..),
+TablePreview(..),
+DatabaseInfo(..),
+ApprovalItem(..),
+GitSummary(..),
+InspectorSnapshot(..),
+BlueprintCard(..),
+GenInput(..),
+GenOutput(..),
+BlueprintScaffoldInput(..),
+BlueprintScaffoldOutput(..),
+DeployActionInput(..),
+DeployActionOutput(..),
 ModelPreset(..),
 StudioModelConfig(..),
 SpendTotals(..),
@@ -31,9 +47,15 @@ StudioPromptOutput(..),
 is_safe_workspace_path?,
 valid_checkpoint_id?,
 valid_preview_route?,
+valid_gen_kind?,
+valid_identifier?,
+valid_field_spec?,
+valid_deploy_host?,
+valid_deploy_domain?,
 normalize_rel_path,
 ensure_parent_dir,
 default_presets,
+default_blueprints,
 default_model_config,
 default_session,
 load_session,
@@ -121,7 +143,149 @@ struct RepairAttempt
   guide_applied?: Bool
 end
 
-## Recorded Studio builder prompt turn with token usage, repair trace, and undo checkpoint ID.
+## Summarized single-file diff preview computed during one Studio prompt turn.
+struct FileDiff
+  path: Text
+  created?: Bool
+  added_lines: Int
+  removed_lines: Int
+  preview: Text
+end
+
+## One stage event recorded during an active or completed Studio builder turn.
+struct ProgressEvent
+  run_id: Text
+  seq: Int
+  stage: Text
+  turn: Int
+  detail: Text
+  created_at: Text
+end
+
+## Response payload for `GET /api/studio/progress`.
+struct ProgressOutput
+  active?: Bool
+  run_id: Text
+  events: List(ProgressEvent)
+end
+
+## Parsed `.feature.md` Executable Feature Map summary for the Studio Inspector tab.
+struct FeatureSpecInfo
+  path: Text
+  title: Text
+  scenarios: Int
+  preview: Text
+end
+
+## Bounded read-only table/bucket sample rendered inside the Studio Inspector tab.
+struct TablePreview
+  name: Text
+  row_count: Int
+  columns: List(Text)
+  sample_rows: List(Text)
+end
+
+## One discovered SQLite or MoDB database file in the target workspace.
+struct DatabaseInfo
+  path: Text
+  kind: Text
+  size_bytes: Int
+  tables: List(TablePreview)
+  audit_tail: List(Text)
+  error: Option(Text)
+end
+
+## Pending speculative `Modb.World` approval proposal discovered in workspace `.modb` stores.
+struct ApprovalItem
+  db_path: Text
+  world_id: Text
+  action_name: Text
+  principal: Text
+  reason: Text
+  status: Text
+  diff_summary: Text
+end
+
+## Git repository branch & dirtiness snapshot shown inside the Studio Ship panel.
+struct GitSummary
+  available?: Bool
+  branch: Text
+  dirty_count: Int
+  remote_url: Text
+end
+
+## Unified Studio v0.2 Inspector snapshot (`GET /api/studio/inspector`).
+struct InspectorSnapshot
+  specs: List(FeatureSpecInfo)
+  databases: List(DatabaseInfo)
+  approvals: List(ApprovalItem)
+  git: GitSummary
+end
+
+## Verified Business-in-a-Box blueprint card displayed in Studio Scaffold & Ship.
+struct BlueprintCard
+  id: Text
+  name: Text
+  tagline: Text
+  default_db: Text
+  requires_modb?: Bool
+  highlights: List(Text)
+end
+
+## Request payload for `POST /api/studio/gen` (`arvo gen`).
+struct GenInput
+  kind: Text
+  name: Text
+  fields: List(Text)
+  db: Text
+  dry_run?: Bool
+end
+
+## Response payload for `POST /api/studio/gen`.
+struct GenOutput
+  ok?: Bool
+  dry_run?: Bool
+  checkpoint_id: Text
+  output: Text
+  files: List(Text)
+end
+
+## Request payload for `POST /api/studio/blueprint` (`arvo new --blueprint`).
+struct BlueprintScaffoldInput
+  blueprint: Text
+  app_name: Text
+  target_dir: Text
+  db: Text
+end
+
+## Response payload for `POST /api/studio/blueprint`.
+struct BlueprintScaffoldOutput
+  ok?: Bool
+  blueprint: Text
+  target_path: Text
+  studio_cmd: Text
+  output: Text
+  files: List(Text)
+end
+
+## Request payload for `POST /api/studio/deploy` (`arvo build` / `arvo deploy`).
+struct DeployActionInput
+  mode: Text
+  host: Option(Text)
+  domain: Option(Text)
+  service_name: Option(Text)
+  force_unverified: Option(Bool)
+end
+
+## Response payload for `POST /api/studio/deploy`.
+struct DeployActionOutput
+  ok?: Bool
+  mode: Text
+  output: Text
+  plan_json: Text
+end
+
+## Recorded Studio builder prompt turn with token usage, repair trace, diffs, and undo checkpoint ID.
 struct ChatTurn
   id: Text
   created_at: Text
@@ -138,6 +302,7 @@ struct ChatTurn
   checkpoint_id: Text
   files_written: List(Text)
   attempts: List(RepairAttempt)
+  diffs: Option(List(FileDiff))
 end
 
 ## Live MoBrowse desktop & mobile preview capture result.
@@ -169,6 +334,7 @@ struct WorkspaceState
   files: List(Text)
   session: StudioSession
   presets: List(ModelPreset)
+  blueprints: List(BlueprintCard)
   readiness: ReadinessSummary
   checkpoints: List(CheckpointEntry)
 end
@@ -334,6 +500,62 @@ fn valid_preview_route?(raw: Text) : Bool
   true
 end
 
+## Validates an allowed `arvo gen` generator kind.
+fn valid_gen_kind?(raw: Text) : Bool
+  k = raw.trim.ascii_lowercase
+  k == "resource" or
+    k == "auth" or
+    k == "page" or
+    k == "job" or
+    k == "mcp-tool" or
+    k == "ai-agent" or
+    k == "approval-action"
+end
+
+## Validates `[A-Za-z][A-Za-z0-9_-]{0,63}` resource/app identifiers.
+fn valid_identifier?(raw: Text) : Bool
+  t = raw.trim
+  return false if t.empty? or t.chars.size > 64
+  first = t.chars.first or '0'
+  return false if not first.ascii_letter?
+  t.chars.all?(fn(c) c.ascii_letter? or c.ascii_digit? or c == '_' or c == '-' end)
+end
+
+## Validates `field:Type` generator specs without shell metacharacters.
+fn valid_field_spec?(raw: Text) : Bool
+  t = raw.trim
+  return false if t.empty? or t.chars.size > 64
+  parts = t.split(":")
+  return false if parts.size != 2
+  fname = parts.get(0) or ""
+  ftype = parts.get(1) or ""
+  return false if fname.empty? or ftype.empty?
+  fname_first = fname.chars.first or '0'
+  return false if not (fname_first >= 'a' and fname_first <= 'z')
+  return false if not fname.chars.all?(fn(c)
+    (c >= 'a' and c <= 'z') or c.ascii_digit? or c == '_'
+  end)
+  ftype.chars.all?(fn(c)
+    c.ascii_letter? or c.ascii_digit? or c == '_' or c == '?' or c == '(' or c == ')'
+  end)
+end
+
+## Validates SSH host targets (`[A-Za-z0-9._@-]{1,128}`) without whitespace or leading dashes.
+fn valid_deploy_host?(raw: Text) : Bool
+  t = raw.trim
+  return false if t.empty? or t.chars.size > 128 or t.starts_with?("-")
+  t.chars.all?(fn(c)
+    c.ascii_letter? or c.ascii_digit? or c == '.' or c == '-' or c == '_' or c == '@'
+  end)
+end
+
+## Validates optional domain strings (`[A-Za-z0-9.-]{1,128}`) without leading dashes.
+fn valid_deploy_domain?(raw: Text) : Bool
+  t = raw.trim
+  return false if t.empty? or t.chars.size > 128 or t.starts_with?("-")
+  t.chars.all?(fn(c) c.ascii_letter? or c.ascii_digit? or c == '.' or c == '-' end)
+end
+
 ## Ensures parent folders exist before writing `rel_path`.
 fn ensure_parent_dir(files: Files, rel_path: Text) : Result(Unit, Text)
   parts = rel_path.split("/")
@@ -460,6 +682,48 @@ fn default_presets() : List(ModelPreset)
   ]
 end
 
+## Returns the verified Business-in-a-Box blueprints matching `arvo new --blueprint`.
+fn default_blueprints() : List(BlueprintCard)
+  [
+    BlueprintCard(
+      id: "ai-helpdesk",
+      name: "AI Support & Knowledge Portal",
+      tagline: "Governed MoDB RAG search, speculative Modb.World approvals, SEO, and AI evals.",
+      default_db: "modb",
+      requires_modb?: true,
+      highlights: [
+        "Arvo.Modb.Rag + Modb.Policy scope isolation",
+        "Arvo.Modb.Approvals human review queue",
+        "Arvo.Testing.Eval + SecurityMatrix"
+      ]
+    ),
+    BlueprintCard(
+      id: "client-portal",
+      name: "Client Portal & Booking Workspace",
+      tagline: "Validated client bookings, magic-byte upload checks, and owner/role policies.",
+      default_db: "modb",
+      requires_modb?: false,
+      highlights: [
+        "Arvo.Changeset booking workflows",
+        "Arvo.Uploads XSS/magic-byte verification",
+        "Arvo.Policy owner/role guards (MoDB & SQLite)"
+      ]
+    ),
+    BlueprintCard(
+      id: "paid-community",
+      name: "Paid Community, Courses & Billing",
+      tagline: "Public SEO pricing funnel, Stripe HMAC webhooks, and entitlement/quota guards.",
+      default_db: "modb",
+      requires_modb?: false,
+      highlights: [
+        "Arvo.Seo OpenGraph + sitemap + robots",
+        "Arvo.Billing replay-safe Stripe webhooks",
+        "Arvo.Policy entitlement & post quota limits"
+      ]
+    )
+  ]
+end
+
 ## Returns the default local Qwen3.8 Studio model configuration.
 fn default_model_config() : StudioModelConfig
   StudioModelConfig(
@@ -528,6 +792,13 @@ test "StudioModels validates paths, checkpoint IDs, preview routes, and round-tr
   assert valid_preview_route?("/pricing?plan=pro")
   assert not valid_preview_route?("http://evil.com")
   assert not valid_preview_route?("/;rm -rf /")
+
+  assert valid_gen_kind?("resource") and valid_gen_kind?("ai-agent") and not valid_gen_kind?("sh")
+  assert valid_identifier?("Invoice") and valid_identifier?("my-portal_1") and not valid_identifier?("1bad")
+  assert valid_field_spec?("title:Text") and valid_field_spec?("note:Option(Text)") and not valid_field_spec?("x;rm:Text")
+  assert valid_deploy_host?("demo.exe.xyz") and not valid_deploy_host?("-oProxyCommand=x")
+  assert valid_deploy_domain?("app.example.com") and not valid_deploy_domain?("bad domain")
+  assert default_blueprints().size == 3
 
   s = default_session()
   files = Files.in_memory({})

@@ -4,6 +4,8 @@ module StudioEngine
 expose strip_thinking,
 parse_file_patches,
 call_provider,
+compute_file_diffs,
+read_progress,
 run_prompt_turn
 use Arvo.Ai
 use Command
@@ -498,6 +500,122 @@ fn clamp_repairs(n: Int) : Int
   end
 end
 
+fn live_progress_path() : Text
+  ".arvo/studio/live-progress.jsonl"
+end
+
+fn write_progress_event(
+  files: Files,
+  clock: Clock,
+  run_id: Text,
+  seq: Int,
+  stage: Text,
+  turn: Int,
+  detail: Text
+) : Unit
+  ev = StudioModels.ProgressEvent(
+    run_id: run_id,
+    seq: seq,
+    stage: stage,
+    turn: turn,
+    detail: detail,
+    created_at: clock.now.to_text
+  )
+  line = "#{Json.encode(ev)}\n"
+  _mk = StudioModels.ensure_parent_dir(files, live_progress_path())
+  prev = if seq <= 1
+    ""
+  else
+    case files.read_only.read_text(live_progress_path())
+      Ok(s): s
+      Error(_): ""
+    end
+  end
+  _w = files.write_text(live_progress_path(), "#{prev}#{line}")
+  Unit
+end
+
+## Reads the most recent live builder stage log from `.arvo/studio/live-progress.jsonl`.
+fn read_progress(rf: ReadFiles) : StudioModels.ProgressOutput
+  if not rf.exists?(live_progress_path())
+    return StudioModels.ProgressOutput(active?: false, run_id: "", events: [])
+  end
+  raw = case rf.read_text(live_progress_path())
+    Ok(s): s
+    Error(_): return StudioModels.ProgressOutput(active?: false, run_id: "", events: [])
+  end
+  var events = []
+  for ln in raw.split("\n").take(64)
+    t = ln.trim
+    continue if t.empty?
+    if Json.decode[StudioModels.ProgressEvent](t.bytes) is Ok(ev)
+      events = events.append(ev)
+    end
+  end
+  if events.empty?
+    return StudioModels.ProgressOutput(active?: false, run_id: "", events: [])
+  end
+  last_ev = events.last or StudioModels.ProgressEvent(run_id: "", seq: 0, stage: "", turn: 0, detail: "", created_at: "")
+  active? = last_ev.stage != "completed" and last_ev.stage != "failed"
+  StudioModels.ProgressOutput(active?: active?, run_id: last_ev.run_id, events: events)
+end
+
+## Computes fast line-capped diff summaries between `before_map` and the final contents of `after_files`.
+fn compute_file_diffs(
+  before_map: Map(Text, Option(Text)),
+  after_files: List((Text, Text))
+) : List(StudioModels.FileDiff)
+  var out = []
+  for (path, after_txt) in after_files.take(12)
+    before_opt = (before_map.get(path) or None)
+    created? = before_opt is None
+    before_lines = (before_opt or "").split("\n").take(120)
+    after_lines = after_txt.split("\n").take(120)
+
+    var before_set = {}
+    for ln in before_lines
+      before_set = before_set.set(ln, true)
+    end
+    var after_set = {}
+    for ln in after_lines
+      after_set = after_set.set(ln, true)
+    end
+
+    var removed_lines = 0
+    var added_lines = 0
+    var preview_buf = ["--- a/#{path}", "+++ b/#{path}"]
+    for ln in before_lines
+      if after_set.get(ln) is None
+        removed_lines += 1
+        if preview_buf.size < 34
+          preview_buf = preview_buf.append("- #{ln}")
+        end
+      end
+    end
+    for ln in after_lines
+      if before_set.get(ln) is None
+        added_lines += 1
+        if preview_buf.size < 62
+          preview_buf = preview_buf.append("+ #{ln}")
+        end
+      end
+    end
+    if preview_buf.size == 2
+      preview_buf = preview_buf.append("  (no line changes)")
+    end
+    out = out.append(
+      StudioModels.FileDiff(
+        path: path,
+        created?: created?,
+        added_lines: added_lines,
+        removed_lines: removed_lines,
+        preview: preview_buf.join("\n")
+      )
+    )
+  end
+  out
+end
+
 ## Executes one Studio prompt turn: grounded context -> atomic checkpoint -> edit -> verify -> bounded auto-repair.
 fn run_prompt_turn(
   files: Files,
@@ -515,6 +633,10 @@ fn run_prompt_turn(
   clean_prompt = prompt.trim
   return Error("prompt must not be empty") if clean_prompt.empty?
 
+  run_id = "run_#{StudioModels.epoch_ms(clock)}"
+  var ev_seq = 1
+  write_progress_event(files, clock, run_id, ev_seq, "loading_guide", 0, "Loading app files and Arvo guide context")
+
   entry_file = StudioVerify.detect_entry_file(files.read_only)
   entry_src = case files.read_only.read_text(entry_file)
     Ok(s): s
@@ -522,6 +644,7 @@ fn run_prompt_turn(
   end
   ws_files = StudioVerify.list_workspace_files(files.read_only)
   ctx_files = gather_context_files(files.read_only, entry_file, target_files)
+  check_contracts? = files.read_only.exists?("frontend/package.json")
 
   is_mock? = session.config.provider.trim.ascii_lowercase == "mock"
   guide_ctx = if is_mock?: "" else: StudioVerify.load_guide_context(cmd, net, env)
@@ -549,6 +672,7 @@ fn run_prompt_turn(
   var checkpoint_id = ""
   var checkpoint_created? = false
   var files_written = []
+  var before_map = {}
   var last_summary = "No edits applied."
   var passed? = false
   var first_pass? = false
@@ -556,6 +680,8 @@ fn run_prompt_turn(
 
   var turn_idx = 1
   while turn_idx <= attempts_allowed
+    ev_seq += 1
+    write_progress_event(files, clock, run_id, ev_seq, "calling_model", turn_idx, "Querying #{session.config.model} (turn #{turn_idx}/#{attempts_allowed})")
     reply_tup = try call_provider(
       session.config,
       messages,
@@ -593,6 +719,21 @@ fn run_prompt_turn(
       Ok((summary, patches)):
         last_summary = summary
         patch_paths = patches.map(fn(fp) fp.path end)
+        for pth in patch_paths
+          if before_map.get(pth) is None
+            snap_opt = if files.read_only.exists?(pth)
+              case files.read_only.read_text(pth)
+                Ok(txt): Some(txt)
+                Error(_): None
+              end
+            else
+              None
+            end
+            before_map = before_map.set(pth, snap_opt)
+          end
+        end
+        ev_seq += 1
+        write_progress_event(files, clock, run_id, ev_seq, "patching_files", turn_idx, "Applying #{patches.size} file patch(es)")
         if not checkpoint_created?
           label_snip = Text.from_chars(clean_prompt.chars.take(48))
           cp = try StudioCheckpoints.create_checkpoint(files, clock, label_snip, patch_paths)
@@ -606,7 +747,9 @@ fn run_prompt_turn(
           end
         end
 
-        chk = StudioVerify.check_and_test_entry(cmd, net, env, entry_file)
+        ev_seq += 1
+        write_progress_event(files, clock, run_id, ev_seq, "checking_mo_and_contracts", turn_idx, "Running mo check, mo test, and contracts sync")
+        chk = StudioVerify.check_and_test_full(cmd, net, env, entry_file, check_contracts?)
         if chk.0
           attempts = attempts.append(
             StudioModels.RepairAttempt(
@@ -623,6 +766,8 @@ fn run_prompt_turn(
           break
         else
           guide_help = if turn_idx < attempts_allowed
+            ev_seq += 1
+            write_progress_event(files, clock, run_id, ev_seq, "explaining_errors", turn_idx, "Looking up arvo guide fixes for #{chk.2.join(",")}")
             StudioVerify.explain_errors(cmd, net, env, chk.2, chk.3)
           else
             ""
@@ -650,6 +795,20 @@ fn run_prompt_turn(
     turn_idx += 1
   end
 
+  var after_pairs = []
+  for wp in files_written
+    after_txt = case files.read_only.read_text(wp)
+      Ok(t): t
+      Error(_): ""
+    end
+    after_pairs = after_pairs.append((wp, after_txt))
+  end
+  diffs = compute_file_diffs(before_map, after_pairs)
+
+  ev_seq += 1
+  final_stage = if passed?: "completed" else: "failed"
+  write_progress_event(files, clock, run_id, ev_seq, final_stage, attempts.size, last_summary)
+
   turn_record = StudioModels.ChatTurn(
     id: "turn_#{StudioModels.epoch_ms(clock)}_#{session.history.size + 1}",
     created_at: clock.now.to_text,
@@ -665,7 +824,8 @@ fn run_prompt_turn(
     micro_usd: total_u,
     checkpoint_id: checkpoint_id,
     files_written: files_written,
-    attempts: attempts
+    attempts: attempts,
+    diffs: Some(diffs)
   )
   prov_l = session.config.provider.trim.ascii_lowercase
   url_l = session.config.base_url.trim.ascii_lowercase
@@ -763,6 +923,8 @@ test "StudioEngine strips <think> traces, parses JSON/fenced patches, and auto-h
   assert sess1.spend.input_tokens == 240 and sess1.spend.output_tokens == 110 and sess1.spend.local_only?
   assert turn1.passed? and not turn1.first_pass? and turn1.turns == 2
   assert not turn1.checkpoint_id.empty?
+  assert turn1.diffs is Some(ds) and not ds.empty?
+  assert read_progress(files.read_only).events.size >= 4
   assert files.read_text("main.mo") == Ok(ok_src)
 
   # Undo must restore original pre-edit main.mo cleanly
