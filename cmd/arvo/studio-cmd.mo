@@ -181,7 +181,7 @@ fn build_studio_script(plan: StudioPlan) : Text
     export ARVO_STUDIO_APP_NAME="${ARVO_STUDIO_APP_NAME:-$(basename -- "$(pwd)")}"
     STUDIO_ROOT="$ARVO_ROOT/packages/arvo-studio"
     STUDIO_SRC="$STUDIO_ROOT/public"
-    STUDIO_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/arvo/studio-public-v0.7.1"
+    STUDIO_CACHE="${XDG_CACHE_HOME:-$HOME/.cache}/arvo/studio-public-v0.7.2"
     if [ ! -f "$STUDIO_SRC/manifest.json" ] && [ -f "$STUDIO_ROOT/frontend/package.json" ]; then
       if [ -w "$STUDIO_ROOT" ]; then
         npm --prefix "$STUDIO_ROOT/frontend" install --no-audit --no-fund >/dev/null
@@ -317,7 +317,7 @@ fn run_studio(
     return 0
   end
 
-  console.print("Arvo Studio v0.2 (Arvo v0.7.1)")
+  console.print("Arvo Studio v0.2 (Arvo v0.7.2)")
   console.print("  App Dir: #{app_dir} (#{cfg.entry})")
   console.print("  Studio:  #{plan.studio_url}")
   if plan.vite_url is Some(vu)
@@ -386,7 +386,7 @@ test "StudioCmd parses flags, emits plan and supervisor scripts, and handles --d
     emitted.contains?("kill -KILL") and
     emitted.contains?("studio_runner.py") and
     emitted.contains?("ARVO_STUDIO_RUNNER_TOKEN") and
-    emitted.contains?("studio-public-v0.7.1") and
+    emitted.contains?("studio-public-v0.7.2") and
     emitted.contains?("MODB_PATH") and
     emitted.contains?("MOBROWSE_PATH") and
     emitted.contains?("--unconfined")
