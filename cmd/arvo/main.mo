@@ -25,6 +25,7 @@ use NewCmd
 use ReplayCmd
 use SemanticMutants
 use StatechartCmd
+use StudioCmd
 use Tamper
 
 ## Parsed CLI command and flags.
@@ -44,6 +45,7 @@ enum CliCmd
   RunLogCmd(phase: Text, decision: Text, why: Text, evidence: Text, result: Text)
   RunNewCmd(args: NewCmd.NewArgs)
   RunDevCmd(args: DevCmd.DevArgs)
+  RunStudioCmd(args: StudioCmd.StudioArgs)
   RunGenCmd(args: GenCmd.GenArgs)
   RunGuideCmd(args: GuideCmd.GuideArgs)
   RunDoctorCmd(args: DoctorCmd.DoctorArgs)
@@ -111,6 +113,7 @@ fn usage(topic: Option(Text)) : Text
     Some("control"): Control.control_usage()
     Some("new"): NewCmd.new_usage()
     Some("dev"): DevCmd.dev_usage()
+    Some("studio"): StudioCmd.studio_usage()
     Some("gen"): GenCmd.gen_usage()
     Some("guide"): GuideCmd.guide_usage()
     Some("doctor"): DoctorCmd.doctor_usage()
@@ -155,6 +158,7 @@ fn usage(topic: Option(Text)) : Text
       Commands:
         new <app-name> [--db modb|sqlite] [--auth full|allowlist|none] [--ai] [--mobrowse]  Scaffold a full-stack Arvo app
         dev [--app DIR] [--port 8080] [--vite-port 5173] [--no-vite]     Run Vite HMR + mo serve --watch
+        studio [--app DIR] [--port 4170] [--vite] [--vite-port 5174]     Start Arvo Studio local-first workspace
         gen <resource|auth|page|job|mcp-tool|ai-agent|approval-action> <Name> [fields...]  Generate explicit Mo + React code
         guide [--section NAME | --reference | --list | --error CODE] [--json]  Print embedded Arvo agent guide & error fixes
         doctor [--app DIR] [--prod] [--json]                             Run readiness, secret hygiene & hardening checks
@@ -373,6 +377,10 @@ fn parse_args(args: List(Text)) : Result(CliCmd, Text)
   else if sub == "dev"
     DevCmd.parse_dev_args(rest).map(fn(da)
       if da.help?: HelpCmd(topic: Some("dev")) else: RunDevCmd(args: da)
+    end)
+  else if sub == "studio"
+    StudioCmd.parse_studio_args(rest).map(fn(sa)
+      if sa.help?: HelpCmd(topic: Some("studio")) else: RunStudioCmd(args: sa)
     end)
   else if sub == "gen"
     GenCmd.parse_gen_args(rest).map(fn(ga)
@@ -1573,6 +1581,7 @@ fn run_cli(
       end
     RunNewCmd(args: na): NewCmd.run_new(NewCmd.resolve_env_paths(na, env), app_files, console)
     RunDevCmd(args: da): DevCmd.run_dev(app_dir, da, app_files, cmd, env, console)
+    RunStudioCmd(args: sa): StudioCmd.run_studio(app_dir, sa, app_files, cmd, env, console)
     RunGenCmd(args: ga): GenCmd.run_gen(ga, app_files, console)
     RunGuideCmd(args: ga): GuideCmd.run_guide_cmd(ga, console)
     RunDoctorCmd(args: da): DoctorCmd.run_doctor(app_dir, da, app_files, cmd, env, console)
@@ -3854,9 +3863,11 @@ test "arvo new, arvo dev, and arvo gen parse_args, usage, and run_cli dispatch c
   t0 = Time.parse("2026-11-28T01:00:00Z") or stop "t0"
   assert parse_args(["new", "--help"]) == Ok(HelpCmd(topic: Some("new")))
   assert parse_args(["dev", "--help"]) == Ok(HelpCmd(topic: Some("dev")))
+  assert parse_args(["studio", "--help"]) == Ok(HelpCmd(topic: Some("studio")))
   assert parse_args(["gen", "--help"]) == Ok(HelpCmd(topic: Some("gen")))
   assert usage(Some("new")).contains?("arvo new <app-name>")
   assert usage(Some("dev")).contains?("--vite-port")
+  assert usage(Some("studio")).contains?("4170")
   assert usage(Some("gen")).contains?("mcp-tool")
   assert usage(None).contains?("new <app-name>")
 
@@ -3889,6 +3900,19 @@ test "arvo new, arvo dev, and arvo gen parse_args, usage, and run_cli dispatch c
   assert (c_dev.printed.first or "").contains?(
     "\"dev_dashboard_url\":\"http://127.0.0.1:8080/__arvo\""
   )
+
+  c_studio = Console.fake()
+  assert run_cli(
+    Args.of(["studio", "--app", "sample-app", "--dry-run"]),
+    c_studio,
+    files,
+    Command.fake(Command.replies([])),
+    Clock.fixed(t0),
+    Env.of({}),
+    Network.fake({})
+  ) ==
+    0
+  assert (c_studio.printed.first or "").contains?("\"studio_url\":\"http://127.0.0.1:4170\"")
 
   c_gen = Console.fake()
   assert run_cli(

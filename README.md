@@ -192,6 +192,7 @@ Run pure-Mo commands directly via `mo run cmd/arvo/main.mo ...`, or invoke the h
 ### App & `exe.dev` Deployment Commands
 - `arvo new <app-name> [--db modb|sqlite] [--auth full|allowlist|none] [--orgs] [--mcp] [--mobrowse] [--ai]` — scaffold a new Arvo + React app (plus optional `AGENTS.md`, `AGENTS`/AI helpers, and MoBrowse E2E + SEO suite `test-mobrowse-e2e.mo`)
 - `arvo dev [--app DIR] [--port 8080] [--vite-port 5173] [--no-vite]` — run Vite HMR + `mo serve --watch`
+- `arvo studio [--app DIR] [--port 4170] [--vite] [--vite-port 5174]` — launch the local-first **Arvo Studio (`v0.1`)** builder (`packages/arvo-studio/`) with 2026 Qwen / US-ZDR / Anthropic presets, atomic checkpoints & 1-click undo, bounded auto-repair, Founder Launch Readiness tiles, and live MoBrowse desktop/mobile preview
 - `arvo guide [--section NAME | --reference | --list | --error CODE] [--json]` — print the embedded Arvo agent guide, focused topic recipes, full module reference, or deterministic fixes for Mo/Arvo compiler errors
 - `arvo mcp [--app DIR]` — start the stdio JSON-RPC 2.0 MCP server (`arvo.guide`, `arvo.explain_error`, `arvo.status`, `arvo.contracts`, `arvo.verify`, `arvo.gen`, `arvo.doctor`, `arvo.eval`, `arvo://guide` resources) for IDEs & coding agents
 - `arvo gen <resource|auth|page|job|mcp-tool|ai-agent|approval-action> <Name> [fields...]` — generate explicit Mo handlers, AI agents, World approval actions, and React pages

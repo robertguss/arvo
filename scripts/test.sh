@@ -136,6 +136,15 @@ pathlib.Path(sys.argv[1]).write_text(m.group(1) + "\n")
 echo "==> Checking portable Mac/ZDR LLM benchmark harness (mock-golden smoke)"
 python3 "$ROOT/bench/llm/run_bench.py" --provider mock-golden --tasks 1,2,3 --arvo-root "$ROOT" --out-dir "$GUIDE_TMP/bench-smoke" >/dev/null
 
+echo "==> Checking and testing Arvo Studio v0.1 pure-Mo backend and runner"
+"$MO" check "$ROOT/packages/arvo-studio/main.mo"
+"$MO" test "$ROOT/packages/arvo-studio/main.mo"
+python3 -m py_compile "$ROOT/packages/arvo-studio/studio_runner.py"
+(
+  cd "$ROOT"
+  "$MO" run "$ROOT/cmd/arvo/main.mo" studio --app examples/arvo-starter --dry-run >/dev/null
+)
+
 echo "==> Running all 18 --strength intent suites (must score 1.0 with 0 survived)"
 check_strength_suite() {
   local sdir="$1"

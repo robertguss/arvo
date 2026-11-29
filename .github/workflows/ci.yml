@@ -57,7 +57,7 @@ jobs:
         run: MODB_PATH="$GITHUB_WORKSPACE/modb" MOBROWSE_PATH="$GITHUB_WORKSPACE/mobrowse" ./scripts/test.sh
 
   arvo-react:
-    name: "@arvo/react Typecheck, Build, Test & Pack"
+    name: "@arvo/react & Arvo Studio Frontend Typecheck, Build, Test & Pack"
     runs-on: ubuntu-latest
     steps:
       - name: Checkout arvo
@@ -70,7 +70,7 @@ jobs:
           cache: "npm"
           cache-dependency-path: packages/arvo-react/package-lock.json
 
-      - name: Typecheck, build, test, and inspect npm tarball
+      - name: Typecheck, build, test, and inspect @arvo/react tarball
         run: |
           set -euo pipefail
           npm --prefix packages/arvo-react install --no-audit --no-fund
@@ -78,3 +78,10 @@ jobs:
           npm --prefix packages/arvo-react run build
           npm --prefix packages/arvo-react test
           (cd packages/arvo-react && npm pack --dry-run)
+
+      - name: Typecheck and build Arvo Studio shadcn/ui frontend
+        run: |
+          set -euo pipefail
+          npm --prefix packages/arvo-studio/frontend install --no-audit --no-fund
+          npm --prefix packages/arvo-studio/frontend run typecheck
+          npm --prefix packages/arvo-studio/frontend run build

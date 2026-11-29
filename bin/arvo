@@ -71,7 +71,7 @@ for arg in "$@"; do
 done
 
 case "$SUBCMD" in
-  dev|build|backup)
+  dev|build|backup|studio)
     ;;
   deploy)
     if [ "$NEXT_SUB" = "init" ]; then

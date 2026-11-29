@@ -17,6 +17,8 @@ node_modules/
 .stryker-tmp/
 *.tsbuildinfo
 packages/arvo-react/dist/
+packages/arvo-studio/public/assets/
+packages/arvo-studio/public/manifest.json
 examples/arvo-starter/public/assets/
 examples/arvo-starter/public/manifest.json
 examples/arvo-ai-starter/public/assets/
@@ -32,13 +34,15 @@ examples/arvo-docs/public/prerender/
 .arvo/evidence/
 .arvo/dossier/
 .arvo/fixtures/
+.arvo/studio/
 .arvo/tmp/
 .arvo/replays/
 examples/*/.arvo/
 
-# OS / editor
+# OS / editor / Python cache
 .DS_Store
 *.log
+__pycache__/
 
 # Local LLM benchmark run outputs
 bench/llm/results/

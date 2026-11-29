@@ -1,0 +1,8 @@
+[app]
+name = "arvo-studio"
+entry = "main.mo"
+
+[frontend]
+dir = "frontend"
+pages_dir = "frontend/src/pages"
+contracts_out = "frontend/src/arvo.gen.ts"
