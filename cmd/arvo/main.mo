@@ -583,45 +583,53 @@ fn collect_tamper_files(files: ReadFiles, dir: Text, globs: List(Text)) : Map(Te
   acc
 end
 
-fn extract_contracts_json(app_dir: Text, cfg: Config.ArvoConfig, files: Files, cmd: Command) : Result(
-  Inertia.AppContractManifest,
-  Text
-)
-  timeouts = default_timeouts()
-  entry_path = join_app_path(app_dir, cfg.entry)
-  out = try cmd.run("mo", ["run", entry_path, "--arvo-contracts"], timeouts.mo_secs.seconds)
-    .map_error(fn(e) "failed running `mo run #{entry_path} --arvo-contracts`: #{e}" end)
-  trimmed_out = out.stdout.trim
-  raw_json = if out.ok? and (trimmed_out.starts_with?("[") or trimmed_out.starts_with?("{"))
-    trimmed_out
+fn extract_contracts_json(
+  app_dir: Text,
+  cfg: Config.ArvoConfig,
+  files: Files,
+  cmd: Command,
+  env: Env
+) : Result(Inertia.AppContractManifest, Text)
+  raw_json = if env.get("ARVO_HOST_CONTRACTS_JSON") is Some(host_raw) and
+    (host_raw.trim.starts_with?("[") or host_raw.trim.starts_with?("{"))
+    host_raw.trim
   else
-    probe_path = "arvo-contracts-probe.mo"
-    if files.exists?(probe_path)
-      return Error("cannot create contract probe: #{probe_path} already exists")
+    timeouts = default_timeouts()
+    entry_path = join_app_path(app_dir, cfg.entry)
+    out = try cmd.run("mo", ["run", entry_path, "--arvo-contracts"], timeouts.mo_secs.seconds)
+      .map_error(fn(e) "failed running `mo run #{entry_path} --arvo-contracts`: #{e}" end)
+    trimmed_out = out.stdout.trim
+    if out.ok? and (trimmed_out.starts_with?("[") or trimmed_out.starts_with?("{"))
+      trimmed_out
+    else
+      probe_path = "arvo-contracts-probe.mo"
+      if files.exists?(probe_path)
+        return Error("cannot create contract probe: #{probe_path} already exists")
+      end
+      probe_cmd_path = join_app_path(app_dir, probe_path)
+      probe_src = "module ArvoContractsProbe\nuse #{cfg.contracts_module}\nuse Json\nfn main(console: Console)\n  console.print(Json.encode(#{cfg
+        .contracts_module}.#{cfg.contracts_fn}()))\nend\n"
+      try files.write_text(probe_path, probe_src).map_error(fn(e) "#{e}" end)
+      probe_res = cmd.run("mo", ["run", probe_cmd_path], timeouts.mo_secs.seconds)
+      _rm = files.remove(probe_path)
+      probe_out = try probe_res.map_error(fn(e) "failed running contract probe: #{e}" end)
+      if not probe_out.ok?
+        return Error(
+          "failed extracting contracts from #{entry_path} or #{cfg.contracts_module}.#{cfg
+            .contracts_fn}: #{probe_out.stderr}"
+        )
+      end
+      probe_out.stdout.trim
     end
-    probe_cmd_path = join_app_path(app_dir, probe_path)
-    probe_src = "module ArvoContractsProbe\nuse #{cfg.contracts_module}\nuse Json\nfn main(console: Console)\n  console.print(Json.encode(#{cfg
-      .contracts_module}.#{cfg.contracts_fn}()))\nend\n"
-    try files.write_text(probe_path, probe_src).map_error(fn(e) "#{e}" end)
-    probe_res = cmd.run("mo", ["run", probe_cmd_path], timeouts.mo_secs.seconds)
-    _rm = files.remove(probe_path)
-    probe_out = try probe_res.map_error(fn(e) "failed running contract probe: #{e}" end)
-    if not probe_out.ok?
-      return Error(
-        "failed extracting contracts from #{entry_path} or #{cfg.contracts_module}.#{cfg
-          .contracts_fn}: #{probe_out.stderr}"
-      )
-    end
-    probe_out.stdout.trim
   end
 
   if raw_json.starts_with?("{")
     Json.decode_strict[Inertia.AppContractManifest](raw_json).map_error(
-      fn(e) "invalid AppContractManifest JSON from #{entry_path}: #{e.to_text}" end
+      fn(e) "invalid AppContractManifest JSON from #{join_app_path(app_dir, cfg.entry)}: #{e.to_text}" end
     )
   else
     pages = try Json.decode_strict[List(Inertia.PageContract)](raw_json).map_error(
-      fn(e) "invalid PageContract JSON from #{entry_path}: #{e.to_text}" end
+      fn(e) "invalid PageContract JSON from #{join_app_path(app_dir, cfg.entry)}: #{e.to_text}" end
     )
     Ok(Inertia.AppContractManifest(pages: pages, routes: []))
   end
@@ -655,9 +663,10 @@ fn run_contracts_flow(
   check?: Bool,
   cfg: Config.ArvoConfig,
   files: Files,
-  cmd: Command
+  cmd: Command,
+  env: Env
 ) : Result((Int, Text), Text)
-  manifest = try extract_contracts_json(app_dir, cfg, files, cmd)
+  manifest = try extract_contracts_json(app_dir, cfg, files, cmd, env)
   contracts = manifest.pages
   missing = Codegen.missing_page_components(files.read_only, cfg.pages_dir, contracts)
   if not missing.empty?
@@ -1194,47 +1203,76 @@ fn run_verify_cmd(
 
   # 1. mo check
   t_chk = clock.now
-  chk_res = cmd.run("mo", ["check", entry_path], timeouts.mo_secs.seconds)
-  chk_ev = case chk_res
-    Ok(out):
-      if out.ok?
-        var e = Dossier.new_event(t_chk.to_text, tier, "mo_check", "pass", elapsed_ms(clock, t_chk))
-        e.detail = Some(cfg.entry)
-        e
-      else
-        var e = Dossier.new_event(t_chk.to_text, tier, "mo_check", "fail", elapsed_ms(clock, t_chk))
-        e.detail = Some(out.stderr.trim)
-        e
-      end
-    Error(err):
-      var e = Dossier.new_event(t_chk.to_text, tier, "mo_check", "fail", elapsed_ms(clock, t_chk))
-      e.detail = Some("#{err}")
+  chk_ev = if env.get("ARVO_HOST_MO_CHECK_STATUS") is Some(st)
+    if st.trim == "0"
+      var e = Dossier.new_event(t_chk.to_text, tier, "mo_check", "pass", elapsed_ms(clock, t_chk))
+      e.detail = Some(cfg.entry)
       e
+    else
+      msg = (env.get("ARVO_HOST_MO_CHECK_OUTPUT") or "mo check failed").trim
+      var e = Dossier.new_event(t_chk.to_text, tier, "mo_check", "fail", elapsed_ms(clock, t_chk))
+      e.detail = Some(if msg.empty?: "mo check failed" else: msg)
+      e
+    end
+  else
+    chk_res = cmd.run("mo", ["check", entry_path], timeouts.mo_secs.seconds)
+    case chk_res
+      Ok(out):
+        if out.ok?
+          var e = Dossier.new_event(t_chk.to_text, tier, "mo_check", "pass", elapsed_ms(clock, t_chk))
+          e.detail = Some(cfg.entry)
+          e
+        else
+          var e = Dossier.new_event(t_chk.to_text, tier, "mo_check", "fail", elapsed_ms(clock, t_chk))
+          e.detail = Some(out.stderr.trim)
+          e
+        end
+      Error(err):
+        var e = Dossier.new_event(t_chk.to_text, tier, "mo_check", "fail", elapsed_ms(clock, t_chk))
+        e.detail = Some("#{err}")
+        e
+    end
   end
   events = events.append(chk_ev)
 
   # 2. mo test --json
   t_tst = clock.now
-  tst_res = cmd.run("mo", ["test", "--json", entry_path], timeouts.tsc_secs.seconds)
-  tst_ev = case tst_res
-    Ok(out):
-      sum = Dossier.parse_mo_test_json(out.stdout)
-      ok? = out.ok? and sum.failed == 0 and sum.stopped == 0 and sum.errors == 0
-      var e = Dossier.new_event(
-        t_tst.to_text,
-        tier,
-        "mo_test",
-        if ok?: "pass" else: "fail",
-        elapsed_ms(clock, t_tst)
-      )
-      e.passed = Some(sum.passed)
-      e.failed = Some(sum.failed + sum.stopped)
-      e.detail = Some("#{sum.passed} passed, #{sum.failed + sum.stopped} failed")
-      e
-    Error(err):
-      var e = Dossier.new_event(t_tst.to_text, tier, "mo_test", "fail", elapsed_ms(clock, t_tst))
-      e.detail = Some("#{err}")
-      e
+  tst_ev = if env.get("ARVO_HOST_MO_TEST_STATUS") is Some(st)
+    sum = Dossier.parse_mo_test_json(env.get("ARVO_HOST_MO_TEST_STDOUT") or "")
+    ok? = st.trim == "0" and sum.failed == 0 and sum.stopped == 0 and sum.errors == 0
+    var e = Dossier.new_event(
+      t_tst.to_text,
+      tier,
+      "mo_test",
+      if ok?: "pass" else: "fail",
+      elapsed_ms(clock, t_tst)
+    )
+    e.passed = Some(sum.passed)
+    e.failed = Some(sum.failed + sum.stopped)
+    e.detail = Some("#{sum.passed} passed, #{sum.failed + sum.stopped} failed")
+    e
+  else
+    tst_res = cmd.run("mo", ["test", "--json", entry_path], timeouts.tsc_secs.seconds)
+    case tst_res
+      Ok(out):
+        sum = Dossier.parse_mo_test_json(out.stdout)
+        ok? = out.ok? and sum.failed == 0 and sum.stopped == 0 and sum.errors == 0
+        var e = Dossier.new_event(
+          t_tst.to_text,
+          tier,
+          "mo_test",
+          if ok?: "pass" else: "fail",
+          elapsed_ms(clock, t_tst)
+        )
+        e.passed = Some(sum.passed)
+        e.failed = Some(sum.failed + sum.stopped)
+        e.detail = Some("#{sum.passed} passed, #{sum.failed + sum.stopped} failed")
+        e
+      Error(err):
+        var e = Dossier.new_event(t_tst.to_text, tier, "mo_test", "fail", elapsed_ms(clock, t_tst))
+        e.detail = Some("#{err}")
+        e
+    end
   end
   events = events.append(tst_ev)
 
@@ -1281,7 +1319,7 @@ fn run_verify_cmd(
 
   # 4. Contracts & tsc --noEmit
   t_ctr = clock.now
-  ctr_ev = case run_contracts_flow(app_dir, true, cfg, files, cmd)
+  ctr_ev = case run_contracts_flow(app_dir, true, cfg, files, cmd, env)
     Ok((pages_count, msg)):
       var e = Dossier.new_event(t_ctr.to_text, tier, "contracts", "pass", elapsed_ms(clock, t_ctr))
       e.pages_checked = Some(pages_count)
@@ -1490,7 +1528,7 @@ fn run_cli(
           console.error("arvo contracts: #{e}")
           return 1
       end
-      case run_contracts_flow(app_dir, chk, cfg, app_files, cmd)
+      case run_contracts_flow(app_dir, chk, cfg, app_files, cmd, env)
         Ok((_n, msg)):
           console.print(msg)
           0
@@ -4004,4 +4042,63 @@ test "arvo doctor, build, deploy, and backup dispatch cleanly via run_cli"
   ) ==
     0
   assert (c_bkp.printed.first or "").contains?("\"action\":\"verify\"")
+end
+
+test "Arvo CLI bridges ARVO_HOST_* results into contracts and verify without child mo spawns"
+  t0 = Time.parse("2026-11-28T01:00:00Z") or stop "t0"
+  files = Files.in_memory({
+    "arvo.toml": "[app]\nname = \"host-app\"\nentry = \"main.mo\"\n",
+    "main.mo": "module HostApp\n",
+    "frontend/src/pages/Home.tsx": "export function Home() { return null }\n"
+  })
+  contracts_json = "[{\"component\":\"Home\",\"route_examples\":[\"/\"],\"props_schema\":{\"type\":\"object\"},\"shared_schema\":{\"type\":\"object\"}}]"
+  test_json = "{\"record\":\"totals\",\"passed\":3,\"failed\":0,\"stopped\":0,\"errors\":0}\n"
+
+  c_gen = Console.fake()
+  assert run_cli(
+    Args.of(["contracts"]),
+    c_gen,
+    files,
+    Command.fake(Command.replies([])),
+    Clock.fixed(t0),
+    Env.of({"ARVO_HOST_CONTRACTS_JSON": contracts_json}),
+    Network.fake({})
+  ) ==
+    0
+  assert files.exists?("frontend/src/arvo.gen.ts")
+
+  c_chk = Console.fake()
+  assert run_cli(
+    Args.of(["contracts", "--check"]),
+    c_chk,
+    files,
+    Command.fake(Command.replies([])),
+    Clock.fixed(t0),
+    Env.of({"ARVO_HOST_CONTRACTS_JSON": contracts_json}),
+    Network.fake({})
+  ) ==
+    0
+  assert (c_chk.printed.first or "").contains?("Contracts up to date")
+
+  c_ver = Console.fake()
+  assert run_cli(
+    Args.of(["verify", "--tier", "fast", "--json"]),
+    c_ver,
+    files,
+    Command.fake(Command.replies([])),
+    Clock.fixed(t0),
+    Env.of({
+      "ARVO_HOST_MO_CHECK_STATUS": "0",
+      "ARVO_HOST_MO_TEST_STATUS": "0",
+      "ARVO_HOST_MO_TEST_STDOUT": test_json,
+      "ARVO_HOST_CONTRACTS_JSON": contracts_json
+    }),
+    Network.fake({})
+  ) ==
+    0
+  ver_out = c_ver.printed.join("\n")
+  assert ver_out.contains?("\"phase\":\"mo_check\"") and
+    ver_out.contains?("\"phase\":\"mo_test\"") and
+    ver_out.contains?("\"phase\":\"contracts\"") and
+    ver_out.contains?("\"status\":\"pass\"")
 end

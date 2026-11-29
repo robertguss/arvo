@@ -70,6 +70,27 @@ for arg in "$@"; do
   esac
 done
 
+resolve_entry_file() {
+  ENTRY_FILE="main.mo"
+  if [ -f "$APP_DIR/arvo.toml" ]; then
+    PARSED_ENTRY="$(sed -n 's/^[[:space:]]*entry[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$APP_DIR/arvo.toml" | head -n 1 || true)"
+    if [ -n "$PARSED_ENTRY" ]; then
+      ENTRY_FILE="$PARSED_ENTRY"
+    fi
+  fi
+}
+
+extract_host_contracts_json() {
+  if [ -z "${ARVO_HOST_CONTRACTS_JSON:-}" ]; then
+    CONTRACTS_OUT="$(CDPATH='' cd -- "$APP_DIR" && "$MO_BIN" run "$ENTRY_FILE" --arvo-contracts 2>/dev/null || true)"
+    case "$CONTRACTS_OUT" in
+      \[*|\{*)
+        export ARVO_HOST_CONTRACTS_JSON="$CONTRACTS_OUT"
+        ;;
+    esac
+  fi
+}
+
 case "$SUBCMD" in
   dev|build|backup|studio)
     ;;
@@ -81,21 +102,50 @@ case "$SUBCMD" in
   doctor)
     HOST_EXEC=0
     if [ "$HAS_HELP" = "0" ] && [ "$NO_MO_CHECK" = "0" ]; then
-      ENTRY_FILE="main.mo"
-      if [ -f "$APP_DIR/arvo.toml" ]; then
-        PARSED_ENTRY="$(sed -n 's/^[[:space:]]*entry[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$APP_DIR/arvo.toml" | head -n 1 || true)"
-        if [ -n "$PARSED_ENTRY" ]; then
-          ENTRY_FILE="$PARSED_ENTRY"
-        fi
-      fi
+      resolve_entry_file
       if [ -f "$APP_DIR/$ENTRY_FILE" ]; then
-        if CHECK_OUT="$("$MO_BIN" check "$APP_DIR/$ENTRY_FILE" 2>&1)"; then
+        if CHECK_OUT="$(CDPATH='' cd -- "$APP_DIR" && "$MO_BIN" check "$ENTRY_FILE" 2>&1)"; then
           export ARVO_DOCTOR_MO_CHECK_STATUS="0"
           export ARVO_DOCTOR_MO_CHECK_OUTPUT=""
         else
           export ARVO_DOCTOR_MO_CHECK_STATUS="1"
           export ARVO_DOCTOR_MO_CHECK_OUTPUT="$CHECK_OUT"
         fi
+      fi
+    fi
+    ;;
+  contracts)
+    HOST_EXEC=0
+    if [ "$HAS_HELP" = "0" ]; then
+      resolve_entry_file
+      if [ -f "$APP_DIR/$ENTRY_FILE" ]; then
+        extract_host_contracts_json
+      fi
+    fi
+    ;;
+  verify)
+    HOST_EXEC=0
+    if [ "$HAS_HELP" = "0" ]; then
+      resolve_entry_file
+      if [ -f "$APP_DIR/$ENTRY_FILE" ]; then
+        if [ -z "${ARVO_HOST_MO_CHECK_STATUS:-}" ]; then
+          if CHECK_OUT="$(CDPATH='' cd -- "$APP_DIR" && "$MO_BIN" check "$ENTRY_FILE" 2>&1)"; then
+            export ARVO_HOST_MO_CHECK_STATUS="0"
+            export ARVO_HOST_MO_CHECK_OUTPUT=""
+          else
+            export ARVO_HOST_MO_CHECK_STATUS="1"
+            export ARVO_HOST_MO_CHECK_OUTPUT="$(printf '%s' "$CHECK_OUT" | head -c 8192)"
+          fi
+        fi
+        if [ -z "${ARVO_HOST_MO_TEST_STATUS:-}" ]; then
+          if TEST_OUT="$(CDPATH='' cd -- "$APP_DIR" && "$MO_BIN" test --json "$ENTRY_FILE" 2>/dev/null)"; then
+            export ARVO_HOST_MO_TEST_STATUS="0"
+          else
+            export ARVO_HOST_MO_TEST_STATUS="1"
+          fi
+          export ARVO_HOST_MO_TEST_STDOUT="$(printf '%s' "$TEST_OUT" | head -c 32768)"
+        fi
+        extract_host_contracts_json
       fi
     fi
     ;;
