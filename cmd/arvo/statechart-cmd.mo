@@ -416,6 +416,20 @@ end
 fn run_statechart_phase(tier: Text, files: Files, cmd: Command, clock: Clock, env: Env) : Dossier
   .VerifyEvent
   t = clock.now
+  covered = extract_covered_file_paths(
+    Statechart.jobs_chart_spec().covered_files
+      .concat(Statechart.session_chart_spec().covered_files)
+      .concat(Statechart.auth_chart_spec().covered_files)
+  )
+  var framework_here? = false
+  for path in covered
+    framework_here? = framework_here? or files.read_only.exists?(path)
+  end
+  if not framework_here?
+    var ev = Dossier.new_event(t.to_text, tier, "statechart", "pass", elapsed_ms(clock, t))
+    ev.detail = Some("not applicable (the charts cover Arvo's own modules, which are not in this folder)")
+    return ev
+  end
   out_dir = ".arvo/dossier/statecharts"
   case evaluate_and_write(out_dir, files, cmd, env, None)
     Error(err):
@@ -539,7 +553,7 @@ test "StatechartCmd explores charts, verifies sync commits and broken variants, 
     0
   assert c_help.printed.any?(fn(l) l.contains?("arvo statechart") end)
 
-  files_ok = Files.in_memory({})
+  files_ok = Files.in_memory({"lib/arvo/session.mo": ""})
   c_chk = Console.fake()
   assert run_statechart_cmd(
     StatechartArgs(subcmd: "check", out_dir: None, tla_file: None, help?: false),
@@ -712,12 +726,20 @@ test "StatechartCmd explores charts, verifies sync commits and broken variants, 
     1
   assert run_statechart_phase(
     "full",
-    Files.in_memory({".arvo": "blocker"}),
+    Files.in_memory({".arvo": "blocker", "lib/arvo/session.mo": ""}),
     Command.fake(rep_clean),
     Clock.fixed(t0),
     Env.of({})
   ).status ==
     "fail"
+  ev_app = run_statechart_phase(
+    "full",
+    Files.in_memory({"main.mo": ""}),
+    Command.fake(rep_stale_git),
+    Clock.fixed(t0),
+    Env.of({})
+  )
+  assert ev_app.status == "pass" and (ev_app.detail or "").starts_with?("not applicable")
 
   files_tla = Files.in_memory({
     "specs/formal/jobs.tla": "---- MODULE jobs ----\n====",

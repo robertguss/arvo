@@ -235,7 +235,7 @@ fn validate_e2e_report(
   end
 
   db_checks = doc.int_at("db_checks_passed") or (if mobrowse?: 1 else: 0)
-  if db_checks <= 0
+  if cfg.e2e_db_check and db_checks <= 0
     return Error("missing @db-check persistence verification in #{report_path}")
   end
   diff_px = if mobrowse?
@@ -419,7 +419,8 @@ fn run_eval_phase(
   cfg: Config.ArvoConfig,
   files: Files,
   cmd: Command,
-  clock: Clock
+  clock: Clock,
+  env: Env
 ) : Dossier.VerifyEvent
   t = clock.now
   suite_target = case cfg.eval_suite
@@ -434,7 +435,8 @@ fn run_eval_phase(
     app_dir,
     EvalCmd.EvalArgs(suite: Some(suite_target), json?: true, help?: false),
     files,
-    cmd
+    cmd,
+    env
   )
   ms = elapsed_ms(clock, t)
   var ev = Dossier.new_event(t.to_text, tier, "ai_evals", if summary.ok?: "pass" else: "fail", ms)
@@ -790,6 +792,16 @@ test "FrontendCheck validates Vitest, Playwright E2E + visual/ARIA/DB evidence, 
     assert run_browser_e2e_phase(".", "feature", cfg, f_be, rep_git, Clock.fixed(t0), Env.of({})).status ==
       "fail"
   end
+  var cfg_stateless = cfg
+  cfg_stateless.e2e_db_check = false
+  f_stateless = Files.in_memory({
+    "frontend/package.json": "{}",
+    ".arvo/evidence/r1/e2e-report.json": Json.Object(e2e_base.remove("db_checks_passed")).to_text,
+    ".arvo/evidence/r1/login-mobile.png": "PNG",
+    ".arvo/evidence/r1/login-mobile.aria.txt": "- heading"
+  }).read_only
+  assert run_browser_e2e_phase(".", "feature", cfg_stateless, f_stateless, rep_git, Clock.fixed(t0), Env.of({}))
+    .status == "pass"
   # Also assert exact minimum db_checks_passed == 1 and visual_diff_pixels == 0 PASSES
   f_min_e2e = Files.in_memory({
     "frontend/package.json": "{}",
@@ -838,6 +850,6 @@ test "FrontendCheck validates Vitest, Playwright E2E + visual/ARIA/DB evidence, 
       (Command.spec("mo", ["test", "--json", "tests/evals/chat-eval.mo"]), Command.ok_output(pass_ndjson))
     ])
   )
-  eval_ev = run_eval_phase(".", "feature", cfg, f_eval, cmd_eval, Clock.fixed(t0))
+  eval_ev = run_eval_phase(".", "feature", cfg, f_eval, cmd_eval, Clock.fixed(t0), Env.of({}))
   assert eval_ev.phase == "ai_evals" and eval_ev.status == "pass" and eval_ev.passed == Some(1)
 end

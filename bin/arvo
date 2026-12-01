@@ -91,8 +91,72 @@ extract_host_contracts_json() {
   fi
 }
 
+HOST_REPLY_COUNT=0
+
+host_reply() {
+  REPLY_KEEP="$1"
+  shift
+  if REPLY_OUT="$("$MO_BIN" "$@" 2>/dev/null)"; then
+    REPLY_STATUS=0
+  else
+    REPLY_STATUS=$?
+  fi
+  export "ARVO_HOST_REPLY_${HOST_REPLY_COUNT}_ARGS=$(printf '%s\n' "$@")"
+  export "ARVO_HOST_REPLY_${HOST_REPLY_COUNT}_STATUS=$REPLY_STATUS"
+  export "ARVO_HOST_REPLY_${HOST_REPLY_COUNT}_STDOUT=$(printf '%s\n' "$REPLY_OUT" | grep -E "$REPLY_KEEP" | head -c 65536)"
+  HOST_REPLY_COUNT=$((HOST_REPLY_COUNT + 1))
+  export ARVO_HOST_REPLY_COUNT="$HOST_REPLY_COUNT"
+}
+
+app_path() {
+  if [ "$APP_DIR" = "." ]; then
+    printf '%s' "$1"
+  else
+    printf '%s/%s' "${APP_DIR%/}" "$1"
+  fi
+}
+
+host_eval_replies() {
+  EVAL_SUITE="$(sed -n 's/^[[:space:]]*eval_suite[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "$APP_DIR/arvo.toml" 2>/dev/null | head -n 1 || true)"
+  for arg in "$@"; do
+    if [ "${PREV_ARG:-}" = "--suite" ]; then
+      EVAL_SUITE="$arg"
+    fi
+    PREV_ARG="$arg"
+  done
+  EVAL_SUITE="${EVAL_SUITE:-tests/evals}"
+  EVAL_SUITE="${EVAL_SUITE%/}"
+  case "$EVAL_SUITE" in
+    *.mo) EVAL_FILES="$EVAL_SUITE" ;;
+    *) EVAL_FILES="$(CDPATH='' cd -- "$APP_DIR" && ls "$EVAL_SUITE"/*.mo 2>/dev/null | sort || true)" ;;
+  esac
+  for eval_file in $EVAL_FILES; do
+    host_reply '"record":"totals"' test --json "$(app_path "$eval_file")"
+    if grep -q -- '--arvo-eval-report' "$APP_DIR/$eval_file" 2>/dev/null; then
+      host_reply '' run "$(app_path "$eval_file")" --arvo-eval-report
+    fi
+  done
+}
+
+verify_tier() {
+  TIER="fast"
+  for arg in "$@"; do
+    if [ "${PREV_TIER_ARG:-}" = "--tier" ]; then
+      TIER="$arg"
+    fi
+    PREV_TIER_ARG="$arg"
+  done
+  printf '%s' "$TIER"
+}
+
 case "$SUBCMD" in
   dev|build|backup|studio)
+    ;;
+  eval)
+    HOST_EXEC=0
+    if [ "$HAS_HELP" = "0" ] && [ -z "${ARVO_HOST_REPLY_COUNT:-}" ]; then
+      host_eval_replies "$@"
+    fi
     ;;
   deploy)
     if [ "$NEXT_SUB" = "init" ]; then
@@ -146,6 +210,14 @@ case "$SUBCMD" in
           export ARVO_HOST_MO_TEST_STDOUT="$(printf '%s' "$TEST_OUT" | head -c 32768)"
         fi
         extract_host_contracts_json
+        case "$(verify_tier "$@")" in
+          feature|full)
+            if [ -z "${ARVO_HOST_REPLY_COUNT:-}" ]; then
+              host_reply '"(event|record)":"(mutant_summary|totals)"' test --jobs 4 --json --mutants "$(app_path "$ENTRY_FILE")"
+              host_eval_replies
+            fi
+            ;;
+        esac
       fi
     fi
     ;;

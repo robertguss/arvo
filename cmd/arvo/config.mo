@@ -65,6 +65,7 @@ struct ArvoConfig
   strength_min_kill_rate: Float
   viewports: List(Viewport)
   visual_parity_max_diff_pixels: Int
+  e2e_db_check: Bool
   browser_engine: Text
   mobrowse_script: Text
   eval_suite: Option(Text)
@@ -132,6 +133,7 @@ fn default_config() : ArvoConfig
       Viewport(name: "desktop", width: 1280, height: 800)
     ],
     visual_parity_max_diff_pixels: 0,
+    e2e_db_check: true,
     browser_engine: "auto",
     mobrowse_script: "scripts/mobrowse-e2e.sh",
     eval_suite: None,
@@ -416,6 +418,8 @@ fn parse(toml_text: Text) : Result(ArvoConfig, Text)
         cfg.strength_min_kill_rate = try val.to_float.or_fail(
           "invalid strength_min_kill_rate '#{val}'"
         )
+      else if key == "e2e_db_check"
+        cfg.e2e_db_check = val == "true"
       else if key == "viewports"
         cfg.viewports = try parse_viewport_list(val)
       else if key == "visual_parity_max_diff_pixels"
@@ -561,6 +565,7 @@ test "Config parses Spec 4.2 arvo.toml with multiline arrays, viewports, comment
       { name = "desktop\\\\", width = 1280, height = 800 },
     ]
     visual_parity_max_diff_pixels = 2
+    e2e_db_check = false
 
     [testing.tamper_protected]
     globs = [
@@ -590,6 +595,7 @@ test "Config parses Spec 4.2 arvo.toml with multiline arrays, viewports, comment
     Viewport(name: "desktop\\", width: 1280, height: 800)
   ]
   assert cfg.visual_parity_max_diff_pixels == 2
+  assert not cfg.e2e_db_check and default_config().e2e_db_check
   assert cfg.tamper_globs == default_config().tamper_globs
   assert parse("[testing.tamper_protected]\nglobs = []\n") is Ok(cfg_empty_globs)
   assert cfg_empty_globs.tamper_globs == default_config().tamper_globs

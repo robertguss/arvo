@@ -333,7 +333,7 @@ fn call_doctor(
   end
 end
 
-fn call_eval(app_dir: Text, args: Json, files: Files, cmd: Command) : (Bool, Text, Json)
+fn call_eval(app_dir: Text, args: Json, files: Files, cmd: Command, env: Env) : (Bool, Text, Json)
   suite_opt = case args.text_at("suite")
     Some(s) if not s.trim.empty?: Some(s.trim)
     Some(_) | None: None
@@ -342,7 +342,8 @@ fn call_eval(app_dir: Text, args: Json, files: Files, cmd: Command) : (Bool, Tex
     app_dir,
     EvalCmd.EvalArgs(suite: suite_opt, json?: true, help?: false),
     files,
-    cmd
+    cmd,
+    env
   )
   payload = EvalCmd.summary_to_json(summary)
   if summary.ok?
@@ -599,7 +600,7 @@ fn handle_stdio_line(
       else if tool_name == "arvo.doctor"
         call_doctor(app_dir, tool_args, files, cmd, env)
       else if tool_name == "arvo.eval"
-        call_eval(app_dir, tool_args, files, cmd)
+        call_eval(app_dir, tool_args, files, cmd, env)
       else if tool_name == "arvo.guide"
         call_guide(tool_args)
       else if tool_name == "arvo.explain_error"

@@ -15,6 +15,7 @@ use Arvo.Testing.Eval
 use Command
 use Config
 use Dossier
+use HostBridge
 use Json
 
 ## Parsed CLI flags for `arvo eval`.
@@ -190,7 +191,8 @@ fn collect_eval_report_for(
   app_dir: Text,
   rel_path: Text,
   rf: ReadFiles,
-  cmd: Command
+  cmd: Command,
+  env: Env
 ) : Option(Eval.EvalReport)
   src = case rf.read_text(rel_path)
     Ok(t): t
@@ -198,7 +200,7 @@ fn collect_eval_report_for(
   end
   return None if not src.contains?("--arvo-eval-report")
   exec_path = resolve_exec_path(app_dir, rel_path)
-  out = case cmd.run("mo", ["run", exec_path, "--arvo-eval-report"], 60.seconds)
+  out = case HostBridge.mo_run(env, cmd, ["run", exec_path, "--arvo-eval-report"], 60.seconds)
     Ok(o) if o.ok?: o
     Ok(_) | Error(_): return None
   end
@@ -243,7 +245,7 @@ fn merge_eval_reports(reports: List(Eval.EvalReport), suite_path: Text) : Eval.E
 end
 
 ## Runs `arvo eval` across discovered `.mo` eval files and prints text or JSON results.
-fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command) : EvalSummary
+fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command, env: Env) : EvalSummary
   rf = files.read_only
   suite_path = resolve_suite_path(rf, args.suite)
   targets = discover_eval_files(rf, suite_path)
@@ -270,7 +272,7 @@ fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command) : E
 
   for p in targets
     exec_path = resolve_exec_path(app_dir, p)
-    case cmd.run("mo", ["test", "--json", exec_path], 120.seconds)
+    case HostBridge.mo_run(env, cmd, ["test", "--json", exec_path], 120.seconds)
       Error(err):
         all_ok? = false
         total_errors += 1
@@ -291,7 +293,7 @@ fn evaluate_suite(app_dir: Text, args: EvalArgs, files: Files, cmd: Command) : E
         if not ok_one?
           all_ok? = false
         else
-          if collect_eval_report_for(app_dir, p, rf, cmd) is Some(rep)
+          if collect_eval_report_for(app_dir, p, rf, cmd, env) is Some(rep)
             reports = reports.append(rep)
           end
         end
@@ -363,6 +365,7 @@ fn run_eval_cmd(
   files: Files,
   cmd: Command,
   clock: Clock,
+  env: Env,
   console: Console
 ) : Int
   if args.help?
@@ -370,7 +373,7 @@ fn run_eval_cmd(
     return 0
   end
 
-  summary = evaluate_suite(app_dir, args, files, cmd)
+  summary = evaluate_suite(app_dir, args, files, cmd, env)
   if summary.files_checked == 0
     msg = "no .mo eval files found under #{summary.suite_path}"
     if args.json?
@@ -426,6 +429,7 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     files,
     cmd_ok,
     Clock.fixed(t0),
+    Env.of({}),
     c_json
   ) ==
     0
@@ -446,6 +450,7 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     files,
     cmd_fail,
     Clock.fixed(t0),
+    Env.of({}),
     Console.fake()
   ) ==
     1
@@ -456,6 +461,7 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     files,
     cmd_ok,
     Clock.fixed(t0),
+    Env.of({}),
     Console.fake()
   ) ==
     1
@@ -472,7 +478,8 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     "examples/ai/",
     EvalArgs(suite: Some("tests/evals/rag-eval.mo"), json?: true, help?: false),
     files,
-    cmd_app
+    cmd_app,
+    Env.of({})
   ).ok? ==
     true
 
@@ -502,6 +509,7 @@ test "arvo eval discovers suites, executes mo test --json, and reports pass/fail
     f_rep,
     cmd_rep,
     Clock.fixed(t0),
+    Env.of({}),
     Console.fake()
   ) ==
     0

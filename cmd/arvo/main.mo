@@ -19,6 +19,7 @@ use EvalCmd
 use FrontendCheck
 use GenCmd
 use GuideCmd
+use HostBridge
 use Json
 use McpCmd
 use NewCmd
@@ -1359,18 +1360,16 @@ fn run_verify_cmd(
     end
 
     t_mut = clock.now
-    mut_ev = case cmd.run(
-      "mo",
+    mut_ev = case HostBridge.mo_run(
+      env,
+      cmd,
       ["test", "--jobs", "4", "--json", "--mutants", entry_path],
       timeouts.slow_secs.seconds
     )
       Ok(mout):
         msum = Dossier.parse_mo_test_json(mout.stdout)
         if msum.has_mutants?
-          rate_ok? = msum.kill_rate >= cfg.mo_mutant_min_kill_rate and
-            msum.failed == 0 and
-            msum.stopped == 0 and
-            msum.errors == 0
+          rate_ok? = mutants_pass?(msum, cfg.mo_mutant_min_kill_rate)
           var e = Dossier.new_event(
             t_mut.to_text,
             tier,
@@ -1437,7 +1436,7 @@ fn run_verify_cmd(
       FrontendCheck.run_browser_e2e_phase(app_dir, tier, cfg, files.read_only, cmd, clock, env)
     )
     events = events.append(
-      FrontendCheck.run_eval_phase(app_dir, tier, cfg, files, cmd, clock)
+      FrontendCheck.run_eval_phase(app_dir, tier, cfg, files, cmd, clock, env)
     )
   end
 
@@ -1496,6 +1495,13 @@ fn run_verify_cmd(
   else
     0
   end
+end
+
+## Whether a mutation run meets `min_rate`. `mo` reports each surviving mutant as an error, so
+## only errors beyond the survivors count against the run.
+fn mutants_pass?(sum: Dossier.MoTestSummary, min_rate: Float) : Bool
+  sum.kill_rate >= min_rate and sum.failed == 0 and sum.stopped == 0 and
+    sum.errors <= sum.mutants_survived
 end
 
 ## Executes the CLI command using explicit capabilities (usable directly from both `main` and tests).
@@ -1567,7 +1573,7 @@ fn run_cli(
     RunStatechartCmd(args: sa): StatechartCmd.run_statechart_cmd(sa, app_files, cmd, env, console)
     RunReplayCmd(sub: r): ReplayCmd.run_replay_cmd(r, app_files, cmd, clock, env, console)
     RunBenchCmd(args: ba): Bench.run_bench_cmd(ba, cmd, clock, console)
-    RunEvalCmd(args: ea): EvalCmd.run_eval_cmd(app_dir, ea, app_files, cmd, clock, console)
+    RunEvalCmd(args: ea): EvalCmd.run_eval_cmd(app_dir, ea, app_files, cmd, clock, env, console)
     RunMcpCmd(args: ma): McpCmd.run_mcp_cmd(app_dir, ma, app_files, cmd, clock, env, console)
     RunDossierCmd(open?: open?):
       cfg = case Config.load(app_files.read_only)
@@ -1823,6 +1829,7 @@ test "run_cli executes contracts write/check, feature manifest, sim, and verify 
   t0 = Time.parse("2026-11-25T15:00:00Z") or stop "t0"
 
   files = Files.in_memory({
+    "lib/arvo/session.mo": "",
     "arvo.toml": "[app]\nentry = \"main.mo\"\n",
     "main.mo": "module Main\n",
     "frontend/src/pages/Home.tsx": "export default function Home() { return null; }\n",
@@ -4042,6 +4049,17 @@ test "arvo doctor, build, deploy, and backup dispatch cleanly via run_cli"
   ) ==
     0
   assert (c_bkp.printed.first or "").contains?("\"action\":\"verify\"")
+end
+
+test "A mutation run passes at its configured kill rate even though mo counts survivors as errors"
+  survivors = Dossier.parse_mo_test_json(
+    "{\"event\":\"mutant_summary\",\"tried\":1333,\"killed\":313,\"survived\":1020,\"kill_rate\":0.2348}\n{\"record\":\"totals\",\"passed\":12,\"failed\":0,\"stopped\":0,\"errors\":1000,\"status\":1}\n"
+  )
+  assert mutants_pass?(survivors, 0.23) and not mutants_pass?(survivors, 0.25)
+  broken = Dossier.parse_mo_test_json(
+    "{\"event\":\"mutant_summary\",\"tried\":5,\"killed\":5,\"survived\":0,\"kill_rate\":1.0}\n{\"record\":\"totals\",\"passed\":4,\"failed\":0,\"stopped\":0,\"errors\":1,\"status\":1}\n"
+  )
+  assert not mutants_pass?(broken, 1.0)
 end
 
 test "Arvo CLI bridges ARVO_HOST_* results into contracts and verify without child mo spawns"
